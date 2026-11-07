@@ -1,0 +1,231 @@
+"""GroqProvider contract.
+
+Offline tests use httpx.MockTransport: a fake network that hands each request to
+a Python function instead of sending it. They verify our *translation* between
+our types and Groq's JSON — not that Groq behaves as we believe. The live test at
+the bottom checks that belief, and only runs when GROQ_API_KEY is set.
+"""
+
+import json
+import os
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+
+from agentruntimelab.messages import Message, Usage
+from agentruntimelab.model import ModelError, ModelProvider
+from agentruntimelab.providers.groq import GroqProvider
+
+Handler = Callable[[httpx.Request], httpx.Response]
+
+
+def groq_body(
+    content: str | None = "Hello!",
+    finish_reason: str = "stop",
+    prompt_tokens: int = 12,
+    completion_tokens: int = 3,
+) -> dict[str, Any]:
+    """A response body shaped like Groq's documented chat completion."""
+    return {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "model": "test-model",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": finish_reason,
+            }
+        ],
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+            "queue_time": 0.01,
+        },
+    }
+
+
+def make_provider(handler: Handler, **kwargs: Any) -> GroqProvider:
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return GroqProvider(api_key="test-key", model="test-model", client=client, **kwargs)
+
+
+def respond_with(body: dict[str, Any], status: int = 200) -> Handler:
+    return lambda request: httpx.Response(status, json=body)
+
+
+USER_HI = [Message("user", "hi")]
+
+
+def test_is_a_model_provider() -> None:
+    assert isinstance(make_provider(respond_with(groq_body())), ModelProvider)
+
+
+# --- request translation: our types -> Groq JSON ---------------------------------
+
+
+def test_request_targets_chat_endpoint_with_bearer_auth() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=groq_body())
+
+    make_provider(handler).complete(None, USER_HI)
+
+    request = seen[0]
+    assert request.method == "POST"
+    # A literal, not GROQ_CHAT_URL: comparing the constant to itself would prove nothing.
+    assert str(request.url) == "https://api.groq.com/openai/v1/chat/completions"
+    assert request.headers["Authorization"] == "Bearer test-key"
+
+
+def test_request_body_prepends_system_prompt_and_preserves_order() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=groq_body())
+
+    history = [
+        Message("user", "Hi, I'm Ali"),
+        Message("assistant", "Hello Ali"),
+        Message("user", "Name?"),
+    ]
+    make_provider(handler, max_tokens=256).complete("Be terse.", history)
+
+    body = seen[0]
+    assert body["model"] == "test-model"
+    assert body["max_completion_tokens"] == 256
+    assert body["messages"] == [
+        {"role": "system", "content": "Be terse."},
+        {"role": "user", "content": "Hi, I'm Ali"},
+        {"role": "assistant", "content": "Hello Ali"},
+        {"role": "user", "content": "Name?"},
+    ]
+
+
+def test_request_body_has_no_system_message_when_system_is_none() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=groq_body())
+
+    make_provider(handler).complete(None, USER_HI)
+
+    assert seen[0]["messages"] == [{"role": "user", "content": "hi"}]
+
+
+# --- response translation: Groq JSON -> our types --------------------------------
+
+
+def test_response_is_translated_to_our_types() -> None:
+    provider = make_provider(respond_with(groq_body("Ali.", "stop", 38, 3)))
+
+    response = provider.complete(None, USER_HI)
+
+    assert response.message == Message("assistant", "Ali.")
+    assert response.usage == Usage(input_tokens=38, output_tokens=3)
+    assert response.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "expected"),
+    [("stop", "end_turn"), ("length", "max_tokens"), ("content_filter", "other")],
+)
+def test_finish_reason_is_normalised(finish_reason: str, expected: str) -> None:
+    provider = make_provider(respond_with(groq_body(finish_reason=finish_reason)))
+
+    assert provider.complete(None, USER_HI).stop_reason == expected
+
+
+def test_null_content_becomes_empty_string() -> None:
+    """Undocumented by Groq; e.g. a reasoning model can run out of tokens before answering."""
+    provider = make_provider(respond_with(groq_body(content=None, finish_reason="length")))
+
+    response = provider.complete(None, USER_HI)
+
+    assert response.message == Message("assistant", "")
+    assert response.stop_reason == "max_tokens"
+
+
+# --- failures always surface as ModelError ---------------------------------------
+
+
+@pytest.mark.parametrize("status", [400, 401, 429, 500, 503])
+def test_http_error_becomes_model_error_with_status(status: int) -> None:
+    body = {"error": {"message": "something specific", "type": "invalid_request_error"}}
+    provider = make_provider(respond_with(body, status=status))
+
+    with pytest.raises(ModelError) as excinfo:
+        provider.complete(None, USER_HI)
+
+    assert excinfo.value.status_code == status
+    assert "something specific" in str(excinfo.value)
+
+
+def test_non_json_error_body_still_becomes_model_error() -> None:
+    """A proxy in front of Groq may answer with HTML, not Groq's JSON."""
+    provider = make_provider(lambda request: httpx.Response(502, text="<html>Bad Gateway</html>"))
+
+    with pytest.raises(ModelError) as excinfo:
+        provider.complete(None, USER_HI)
+
+    assert excinfo.value.status_code == 502
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"choices": []}, {"choices": [{"message": {}}]}, {"choices": "nope", "usage": {}}],
+)
+def test_malformed_success_body_becomes_model_error(body: dict[str, Any]) -> None:
+    provider = make_provider(respond_with(body))
+
+    with pytest.raises(ModelError):
+        provider.complete(None, USER_HI)
+
+
+def test_invalid_json_success_body_becomes_model_error() -> None:
+    provider = make_provider(lambda request: httpx.Response(200, text="not json"))
+
+    with pytest.raises(ModelError):
+        provider.complete(None, USER_HI)
+
+
+@pytest.mark.parametrize("exc_type", [httpx.ConnectError, httpx.ReadTimeout])
+def test_network_failure_becomes_model_error_without_status(
+    exc_type: type[httpx.RequestError],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exc_type("simulated", request=request)
+
+    with pytest.raises(ModelError) as excinfo:
+        make_provider(handler).complete(None, USER_HI)
+
+    assert excinfo.value.status_code is None
+
+
+# --- live (opt-in) ---------------------------------------------------------------
+
+
+@pytest.mark.skipif("GROQ_API_KEY" not in os.environ, reason="GROQ_API_KEY not set")
+def test_live_groq_call() -> None:
+    provider = GroqProvider(
+        api_key=os.environ["GROQ_API_KEY"],
+        model=os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"),
+        # Reasoning models spend hidden tokens before answering, and those count
+        # against this budget. At 64, gpt-oss-20b returned content="" with "max_tokens".
+        max_tokens=1024,
+    )
+
+    response = provider.complete("Reply with one word.", [Message("user", "Say hello.")])
+
+    assert response.message.role == "assistant"
+    assert response.message.content.strip() != ""
+    assert response.usage.input_tokens > 0
+    assert response.usage.output_tokens > 0
+    assert response.stop_reason == "end_turn"
