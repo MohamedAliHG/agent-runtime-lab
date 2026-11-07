@@ -4,7 +4,9 @@ version = "0.0.1"
 description = "An educational, application-agnostic agent runtime built from first principles."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "httpx>=0.28.1",
+]
 
 [dependency-groups]
 dev = [
