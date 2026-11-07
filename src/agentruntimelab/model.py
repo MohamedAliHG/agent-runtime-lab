@@ -16,28 +16,26 @@ class ModelError(Exception):
 
 
 class ModelProvider(ABC):
-
     @abstractmethod
-    def complete(self,system:str | None,messages: Sequence[Message]) -> ModelResponse:
+    def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
         """Complete a conversation with the model."""
-  
 
 
 @dataclass(frozen=True)
 class ModelRequest:
     """A request to a model."""
+
     system: str | None
     messages: Sequence[Message]
 
 
 class ScriptedModel(ModelProvider):
-
     def __init__(self, script: Iterable[ModelResponse | Exception]) -> None:
         self._script = list(script)
         self.requests: list[ModelRequest] = []
 
     def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
-        self.requests.append(ModelRequest(system,tuple(messages)))
+        self.requests.append(ModelRequest(system, tuple(messages)))
 
         if not self._script:
             raise RuntimeError("ScriptedModel has no more responses to return.")

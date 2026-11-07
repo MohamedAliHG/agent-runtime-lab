@@ -3,16 +3,18 @@
 from dataclasses import dataclass
 from typing import Literal
 
-
 Role = Literal["user", "assistant"]
 
-StopReason = Literal["end_turn","max_tokens","other"]
+StopReason = Literal["end_turn", "max_tokens", "other"]
+
 
 @dataclass(frozen=True)
 class Message:
     """A message from a user or assistant."""
+
     role: Role
     content: str
+
 
 @dataclass(frozen=True)
 class Usage:
@@ -24,6 +26,7 @@ class Usage:
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
         )
+
 
 @dataclass(frozen=True)
 class ModelResponse:
