@@ -5,6 +5,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from agentruntimelab.messages import Message, ModelResponse
+from agentruntimelab.tools import ToolSpec
 
 
 class ModelError(Exception):
@@ -23,7 +24,9 @@ class ModelProvider(ABC):
     """
 
     @abstractmethod
-    def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
+    def complete(
+        self, system: str | None, messages: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> ModelResponse:
         """Complete a conversation with the model."""
 
 
@@ -33,6 +36,7 @@ class ModelRequest:
 
     system: str | None
     messages: tuple[Message, ...]
+    tools: tuple[ToolSpec, ...] = ()
 
 
 class ScriptedModel(ModelProvider):
@@ -40,8 +44,10 @@ class ScriptedModel(ModelProvider):
         self._script = list(script)
         self.requests: list[ModelRequest] = []
 
-    def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
-        self.requests.append(ModelRequest(system, tuple(messages)))
+    def complete(
+        self, system: str | None, messages: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> ModelResponse:
+        self.requests.append(ModelRequest(system, tuple(messages), tuple(tools)))
 
         if not self._script:
             raise RuntimeError("ScriptedModel has no more responses to return.")

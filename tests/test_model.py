@@ -4,6 +4,7 @@ import pytest
 
 from agentruntimelab.messages import AssistantMessage, ModelResponse, Usage, UserMessage
 from agentruntimelab.model import ModelError, ModelProvider, ModelRequest, ScriptedModel
+from agentruntimelab.tools import ToolSpec
 
 
 def reply(text: str, input_tokens: int = 1, output_tokens: int = 1) -> ModelResponse:
@@ -101,3 +102,20 @@ def test_exhausted_script_fails_loudly() -> None:
 
     with pytest.raises(RuntimeError):
         model.complete(None, [UserMessage("q again")])
+
+
+def test_records_the_tool_specs_offered_to_the_model() -> None:
+    spec = ToolSpec(name="multiply", description="Multiply.", parameters={"type": "object"})
+    model = ScriptedModel([reply("a")])
+
+    model.complete(None, [UserMessage("q")], [spec])
+
+    assert model.requests[0].tools == (spec,)
+
+
+def test_tools_default_to_none_offered() -> None:
+    model = ScriptedModel([reply("a")])
+
+    model.complete(None, [UserMessage("q")])
+
+    assert model.requests[0].tools == ()

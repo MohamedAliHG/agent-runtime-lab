@@ -13,6 +13,7 @@ from agentruntimelab.messages import (
     UserMessage,
 )
 from agentruntimelab.model import ModelError, ModelProvider
+from agentruntimelab.tools import ToolSpec
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
@@ -39,7 +40,11 @@ class GroqProvider(ModelProvider):
         self._headers = {"Authorization": f"Bearer {self.api_key}"}
         self._client = client if client is not None else httpx.Client()
 
-    def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
+    def complete(
+        self, system: str | None, messages: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> ModelResponse:
+        if tools:
+            raise NotImplementedError("GroqProvider cannot send tools yet")
         payload = {
             "model": self.model,
             "messages": _to_groq_messages(system, messages),

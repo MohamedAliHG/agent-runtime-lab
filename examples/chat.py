@@ -37,13 +37,14 @@ def main() -> None:
             continue
         before = agent.total_usage
         try:
-            reply = agent.send(text)
+            result = agent.send(text)
         except ModelError as exc:
             print(f"Error: {exc}")
             continue
         after = agent.total_usage
-        print(f"Agent: {reply}")
-        print(f"agent> {reply.content}")
+        print(f"Agent: {result.text}")
+        if result.stop_reason != "end_turn":
+            print(f"  [turn stopped due to {result.stop_reason}]")
         print(
             f"  [turn: in={after.input_tokens - before.input_tokens} "
             f"out={after.output_tokens - before.output_tokens} | "
