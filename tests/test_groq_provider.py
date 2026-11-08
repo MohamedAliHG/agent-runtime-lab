@@ -224,7 +224,8 @@ def test_live_groq_call() -> None:
 
     response = provider.complete("Reply with one word.", [UserMessage("Say hello.")])
 
-    assert response.message.role == "assistant"
+    assert isinstance(response.message, AssistantMessage)
+    assert response.message.tool_calls == ()
     assert response.message.content.strip() != ""
     assert response.usage.input_tokens > 0
     assert response.usage.output_tokens > 0
