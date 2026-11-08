@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from agentruntimelab.messages import Message, Usage
+from agentruntimelab.messages import AssistantMessage, Usage, UserMessage
 from agentruntimelab.model import ModelError, ModelProvider
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -57,7 +57,7 @@ def respond_with(body: dict[str, Any], status: int = 200) -> Handler:
     return lambda request: httpx.Response(status, json=body)
 
 
-USER_HI = [Message("user", "hi")]
+USER_HI = [UserMessage("hi")]
 
 
 def test_is_a_model_provider() -> None:
@@ -91,9 +91,9 @@ def test_request_body_prepends_system_prompt_and_preserves_order() -> None:
         return httpx.Response(200, json=groq_body())
 
     history = [
-        Message("user", "Hi, I'm Ali"),
-        Message("assistant", "Hello Ali"),
-        Message("user", "Name?"),
+        UserMessage("Hi, I'm Ali"),
+        AssistantMessage("Hello Ali"),
+        UserMessage("Name?"),
     ]
     make_provider(handler, max_tokens=256).complete("Be terse.", history)
 
@@ -128,7 +128,7 @@ def test_response_is_translated_to_our_types() -> None:
 
     response = provider.complete(None, USER_HI)
 
-    assert response.message == Message("assistant", "Ali.")
+    assert response.message == AssistantMessage("Ali.")
     assert response.usage == Usage(input_tokens=38, output_tokens=3)
     assert response.stop_reason == "end_turn"
 
@@ -149,7 +149,7 @@ def test_null_content_becomes_empty_string() -> None:
 
     response = provider.complete(None, USER_HI)
 
-    assert response.message == Message("assistant", "")
+    assert response.message == AssistantMessage("")
     assert response.stop_reason == "max_tokens"
 
 
@@ -222,7 +222,7 @@ def test_live_groq_call() -> None:
         max_tokens=1024,
     )
 
-    response = provider.complete("Reply with one word.", [Message("user", "Say hello.")])
+    response = provider.complete("Reply with one word.", [UserMessage("Say hello.")])
 
     assert response.message.role == "assistant"
     assert response.message.content.strip() != ""

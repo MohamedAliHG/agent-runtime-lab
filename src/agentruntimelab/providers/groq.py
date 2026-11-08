@@ -4,7 +4,14 @@ from collections.abc import Sequence
 
 import httpx
 
-from agentruntimelab.messages import Message, ModelResponse, StopReason, Usage
+from agentruntimelab.messages import (
+    AssistantMessage,
+    Message,
+    ModelResponse,
+    StopReason,
+    Usage,
+    UserMessage,
+)
 from agentruntimelab.model import ModelError, ModelProvider
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -59,8 +66,18 @@ def _to_groq_messages(system: str | None, messages: Sequence[Message]) -> list[d
     wire = []
     if system is not None:
         wire.append({"role": "system", "content": system})
-    wire.extend({"role": msg.role, "content": msg.content} for msg in messages)
+    wire.extend(_to_groq_message(msg) for msg in messages)
     return wire
+
+
+def _to_groq_message(msg: Message) -> dict[str, str]:
+    match msg:
+        case UserMessage(content=content):
+            return {"role": "user", "content": content}
+        case AssistantMessage(content=content, tool_calls=()):
+            return {"role": "assistant", "content": content}
+        case _:
+            raise NotImplementedError(f"GroqProvider cannot send {type(msg).__name__} yet")
 
 
 def _parse_response(response: httpx.Response) -> ModelResponse:
@@ -69,7 +86,7 @@ def _parse_response(response: httpx.Response) -> ModelResponse:
         choice = body["choices"][0]
         usage = body["usage"]
         return ModelResponse(
-            message=Message("assistant", choice["message"]["content"] or ""),
+            message=AssistantMessage(choice["message"]["content"] or ""),
             usage=Usage(usage["prompt_tokens"], usage["completion_tokens"]),
             stop_reason=_STOP_REASONS.get(choice["finish_reason"], "other"),
         )

@@ -1,6 +1,6 @@
 """The harness: the statful part that derives a stateless model"""
 
-from agentruntimelab.messages import Message, Usage
+from agentruntimelab.messages import AssistantMessage, Message, Usage, UserMessage
 from agentruntimelab.model import ModelProvider
 
 
@@ -23,9 +23,8 @@ class Agent:
         """The total usage of the model."""
         return self._total_usage
 
-    def send(self, text: str) -> Message:
-
-        user_message = Message(role="user", content=text)
+    def send(self, text: str) -> AssistantMessage:
+        user_message = UserMessage(content=text)
         candidate = [*self._history, user_message]
         response = self._model.complete(self._system_prompt, candidate)
         self._history.append(user_message)

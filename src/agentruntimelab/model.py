@@ -16,6 +16,12 @@ class ModelError(Exception):
 
 
 class ModelProvider(ABC):
+    """A stateless function from (system prompt, messages) to a response.
+
+    Implementations must not keep conversation state between calls: everything
+    the model should know is in the arguments.
+    """
+
     @abstractmethod
     def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
         """Complete a conversation with the model."""
@@ -26,7 +32,7 @@ class ModelRequest:
     """A request to a model."""
 
     system: str | None
-    messages: Sequence[Message]
+    messages: tuple[Message, ...]
 
 
 class ScriptedModel(ModelProvider):

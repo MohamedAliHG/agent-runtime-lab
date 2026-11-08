@@ -1,19 +1,46 @@
 """Provider-neutral message types"""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-Role = Literal["user", "assistant"]
-
-StopReason = Literal["end_turn", "max_tokens", "other"]
+StopReason = Literal["end_turn", "max_tokens", "tool_use", "other"]
 
 
 @dataclass(frozen=True)
-class Message:
-    """A message from a user or assistant."""
+class ToolCall:
+    """A tool call from an assistant."""
 
-    role: Role
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class UserMessage:
+    """A message from a user."""
+
     content: str
+
+
+@dataclass(frozen=True)
+class AssistantMessage:
+    """A message from an assistant."""
+
+    content: str = ""
+    tool_calls: tuple[ToolCall, ...] = ()
+
+
+@dataclass(frozen=True)
+class ToolResultMessage:
+    """The harness's answer to exactly one ToolCall."""
+
+    call_id: str
+    content: str
+    name: str
+    is_error: bool = False
+
+
+Message = UserMessage | AssistantMessage | ToolResultMessage
 
 
 @dataclass(frozen=True)
@@ -30,6 +57,6 @@ class Usage:
 
 @dataclass(frozen=True)
 class ModelResponse:
-    message: Message
+    message: AssistantMessage
     usage: Usage
     stop_reason: StopReason

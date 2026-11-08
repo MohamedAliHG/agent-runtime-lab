@@ -1,13 +1,13 @@
 import pytest
 
 from agentruntimelab.agent import Agent
-from agentruntimelab.messages import Message, ModelResponse, Usage
+from agentruntimelab.messages import AssistantMessage, ModelResponse, Usage, UserMessage
 from agentruntimelab.model import ModelError, ScriptedModel
 
 
 def reply(text: str, input_tokens: int = 1, output_tokens: int = 1) -> ModelResponse:
     return ModelResponse(
-        message=Message("assistant", text),
+        message=AssistantMessage(text),
         usage=Usage(input_tokens, output_tokens),
         stop_reason="end_turn",
     )
@@ -25,10 +25,10 @@ def test_send_returns_reply_and_records_both_turns() -> None:
 
     answer = agent.send("Hi, I'm Ali")
 
-    assert answer == Message("assistant", "Hello Ali")
+    assert answer == AssistantMessage("Hello Ali")
     assert agent.history == (
-        Message("user", "Hi, I'm Ali"),
-        Message("assistant", "Hello Ali"),
+        UserMessage("Hi, I'm Ali"),
+        AssistantMessage("Hello Ali"),
     )
 
 
@@ -43,11 +43,11 @@ def test_model_receives_the_full_history_on_every_call() -> None:
 
     assert [len(r.messages) for r in model.requests] == [1, 3, 5]
     assert model.requests[2].messages == (
-        Message("user", "Hi, I'm Ali"),
-        Message("assistant", "Hello Ali"),
-        Message("user", "I like chess"),
-        Message("assistant", "Nice"),
-        Message("user", "What's my name?"),
+        UserMessage("Hi, I'm Ali"),
+        AssistantMessage("Hello Ali"),
+        UserMessage("I like chess"),
+        AssistantMessage("Nice"),
+        UserMessage("What's my name?"),
     )
 
 
@@ -93,8 +93,8 @@ def test_failed_call_leaves_agent_unchanged() -> None:
 
     # The agent still works, and the failed message was never resent.
     agent.send("two")
-    assert Message("user", "lost") not in model.requests[2].messages
-    assert model.requests[2].messages[-1] == Message("user", "two")
+    assert UserMessage("lost") not in model.requests[2].messages
+    assert model.requests[2].messages[-1] == UserMessage("two")
 
 
 def test_agents_sharing_a_model_do_not_share_history() -> None:
@@ -105,7 +105,7 @@ def test_agents_sharing_a_model_do_not_share_history() -> None:
     a.send("My password is hunter2")
     b.send("What did I just tell you?")
 
-    assert model.requests[1].messages == (Message("user", "What did I just tell you?"),)
+    assert model.requests[1].messages == (UserMessage("What did I just tell you?"),)
     assert len(a.history) == 2
     assert len(b.history) == 2
 
@@ -116,7 +116,7 @@ def test_history_is_a_snapshot_callers_cannot_mutate() -> None:
 
     snapshot = agent.history
     with pytest.raises(AttributeError):
-        snapshot.append(Message("user", "injected"))  # type: ignore[attr-defined]
+        snapshot.append(UserMessage("injected"))  # type: ignore[attr-defined]
 
     agent.send("two")
     assert len(snapshot) == 2  # the earlier snapshot did not change
