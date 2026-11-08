@@ -2,13 +2,14 @@ import dataclasses
 
 import pytest
 
-from agentruntimelab.messages import Message, ModelResponse, Usage
+from agentruntimelab.messages import AssistantMessage, ModelResponse, Usage, UserMessage
 from agentruntimelab.model import ModelError, ModelProvider, ModelRequest, ScriptedModel
+from agentruntimelab.tools import ToolSpec
 
 
 def reply(text: str, input_tokens: int = 1, output_tokens: int = 1) -> ModelResponse:
     return ModelResponse(
-        message=Message("assistant", text),
+        message=AssistantMessage(text),
         usage=Usage(input_tokens, output_tokens),
         stop_reason="end_turn",
     )
@@ -22,7 +23,7 @@ def test_usage_adds_fieldwise() -> None:
 
 
 def test_messages_are_immutable() -> None:
-    msg = Message("user", "hi")
+    msg = UserMessage("hi")
     with pytest.raises(dataclasses.FrozenInstanceError):
         msg.content = "changed"  # type: ignore[misc]
 
@@ -57,7 +58,7 @@ def test_scripted_model_is_a_model_provider() -> None:
 
 def test_returns_scripted_responses_in_order() -> None:
     model = ScriptedModel([reply("one"), reply("two")])
-    history = [Message("user", "q")]
+    history = [UserMessage("q")]
 
     assert model.complete(None, history).message.content == "one"
     assert model.complete(None, history).message.content == "two"
@@ -66,38 +67,55 @@ def test_returns_scripted_responses_in_order() -> None:
 def test_records_every_request() -> None:
     model = ScriptedModel([reply("a"), reply("b")])
 
-    model.complete("be terse", [Message("user", "first")])
-    model.complete(None, [Message("user", "first"), Message("assistant", "a")])
+    model.complete("be terse", [UserMessage("first")])
+    model.complete(None, [UserMessage("first"), AssistantMessage("a")])
 
     assert model.requests == [
-        ModelRequest("be terse", (Message("user", "first"),)),
-        ModelRequest(None, (Message("user", "first"), Message("assistant", "a"))),
+        ModelRequest("be terse", (UserMessage("first"),)),
+        ModelRequest(None, (UserMessage("first"), AssistantMessage("a"))),
     ]
 
 
 def test_recorded_request_is_a_snapshot_not_a_reference() -> None:
     """If the caller mutates its list after the call, the record must not change."""
     model = ScriptedModel([reply("a")])
-    messages = [Message("user", "first")]
+    messages = [UserMessage("first")]
 
     model.complete(None, messages)
-    messages.append(Message("user", "sneaky"))
+    messages.append(UserMessage("sneaky"))
 
-    assert model.requests[0].messages == (Message("user", "first"),)
+    assert model.requests[0].messages == (UserMessage("first"),)
 
 
 def test_raises_scripted_exceptions_and_still_records_the_request() -> None:
     model = ScriptedModel([ModelError("boom", status_code=500)])
 
     with pytest.raises(ModelError, match="boom"):
-        model.complete(None, [Message("user", "q")])
+        model.complete(None, [UserMessage("q")])
 
     assert len(model.requests) == 1
 
 
 def test_exhausted_script_fails_loudly() -> None:
     model = ScriptedModel([reply("only one")])
-    model.complete(None, [Message("user", "q")])
+    model.complete(None, [UserMessage("q")])
 
     with pytest.raises(RuntimeError):
-        model.complete(None, [Message("user", "q again")])
+        model.complete(None, [UserMessage("q again")])
+
+
+def test_records_the_tool_specs_offered_to_the_model() -> None:
+    spec = ToolSpec(name="multiply", description="Multiply.", parameters={"type": "object"})
+    model = ScriptedModel([reply("a")])
+
+    model.complete(None, [UserMessage("q")], [spec])
+
+    assert model.requests[0].tools == (spec,)
+
+
+def test_tools_default_to_none_offered() -> None:
+    model = ScriptedModel([reply("a")])
+
+    model.complete(None, [UserMessage("q")])
+
+    assert model.requests[0].tools == ()

@@ -8,12 +8,29 @@ Usage:
 import os
 import sys
 
-from agentruntimelab.agent import Agent
+from demo_tools import TOOLS
+
+from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.messages import AssistantMessage, ToolResultMessage
 from agentruntimelab.model import ModelError
 from agentruntimelab.providers.groq import GroqProvider
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
-SYSTEM_PROMPT = "You are a concise, helpful assistant."
+SYSTEM_PROMPT = "You are a concise, helpful assistant. Use your tools when they help."
+
+
+def print_turn(result: TurnResult) -> None:
+    """Show the trajectory: every tool request and result, then the answer."""
+    for msg in result.messages:
+        match msg:
+            case AssistantMessage(tool_calls=calls) if calls:
+                for call in calls:
+                    print(f"  → {call.name}({call.arguments})")
+            case ToolResultMessage(name=name, content=content, is_error=is_error):
+                print(f"  ← {name}: {'ERROR ' if is_error else ''}{content}")
+    print(f"agent> {result.text}")
+    if result.stop_reason != "end_turn":
+        print(f"  [stopped: {result.stop_reason}]")
 
 
 def main() -> None:
@@ -21,8 +38,11 @@ def main() -> None:
     if not api_key:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
-    agent = Agent(GroqProvider(api_key=api_key, model=model), system_prompt=SYSTEM_PROMPT)
-    print(f"Chatting with {model}. Ctrl-D or /quit to exit.\n")
+    agent = Agent(
+        GroqProvider(api_key=api_key, model=model), system_prompt=SYSTEM_PROMPT, tools=TOOLS
+    )
+    print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
+    print("Ctrl-D or /quit to exit.\n")
 
     while True:
         try:
@@ -35,19 +55,18 @@ def main() -> None:
             break
         if not text:
             continue
-        before = agent.total_usage
+
         try:
-            reply = agent.send(text)
+            result = agent.send(text)
         except ModelError as exc:
             print(f"Error: {exc}")
             continue
-        after = agent.total_usage
-        print(f"Agent: {reply}")
-        print(f"agent> {reply.content}")
+
+        print_turn(result)
+        total = agent.total_usage
         print(
-            f"  [turn: in={after.input_tokens - before.input_tokens} "
-            f"out={after.output_tokens - before.output_tokens} | "
-            f"total: in={after.input_tokens} out={after.output_tokens} | "
+            f"  [turn: in={result.usage.input_tokens} out={result.usage.output_tokens} | "
+            f"total: in={total.input_tokens} out={total.output_tokens} | "
             f"history: {len(agent.history)} messages]\n"
         )
 

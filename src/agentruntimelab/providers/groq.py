@@ -1,17 +1,30 @@
 """Groq adapter"""
 
+import json
 from collections.abc import Sequence
+from typing import Any
 
 import httpx
 
-from agentruntimelab.messages import Message, ModelResponse, StopReason, Usage
+from agentruntimelab.messages import (
+    AssistantMessage,
+    Message,
+    ModelResponse,
+    StopReason,
+    ToolCall,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
 from agentruntimelab.model import ModelError, ModelProvider
+from agentruntimelab.tools import ToolSpec
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 _STOP_REASONS: dict[str, StopReason] = {
     "stop": "end_turn",
     "length": "max_tokens",
+    "tool_calls": "tool_use",
 }
 
 
@@ -32,12 +45,16 @@ class GroqProvider(ModelProvider):
         self._headers = {"Authorization": f"Bearer {self.api_key}"}
         self._client = client if client is not None else httpx.Client()
 
-    def complete(self, system: str | None, messages: Sequence[Message]) -> ModelResponse:
+    def complete(
+        self, system: str | None, messages: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> ModelResponse:
         payload = {
             "model": self.model,
             "messages": _to_groq_messages(system, messages),
             "max_completion_tokens": self.max_tokens,
         }
+        if tools:
+            payload["tools"] = [_to_groq_tool(spec) for spec in tools]
         try:
             response = self._client.post(
                 GROQ_CHAT_URL,
@@ -59,22 +76,76 @@ def _to_groq_messages(system: str | None, messages: Sequence[Message]) -> list[d
     wire = []
     if system is not None:
         wire.append({"role": "system", "content": system})
-    wire.extend({"role": msg.role, "content": msg.content} for msg in messages)
+    wire.extend(_to_groq_message(msg) for msg in messages)
     return wire
+
+
+def _to_groq_message(msg: Message) -> dict[str, Any]:
+    match msg:
+        case UserMessage(content=content):
+            return {"role": "user", "content": content}
+        case AssistantMessage(content=content, tool_calls=()):
+            return {"role": "assistant", "content": content}
+        case AssistantMessage(content=content, tool_calls=tool_calls):
+            return {
+                "role": "assistant",
+                "content": content,
+                "tool_calls": [_to_groq_tool_call(call) for call in tool_calls],
+            }
+        case ToolResultMessage(call_id=call_id, name=name, content=content, is_error=is_error):
+            if is_error:
+                content = json.dumps({"is_error": True, "error": content})
+            return {"role": "tool", "tool_call_id": call_id, "name": name, "content": content}
+        case _:
+            raise TypeError(f"Unknwn message type: {type(msg).__name__}")
+
+
+def _to_groq_tool(spec: ToolSpec) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.parameters,
+        },
+    }
+
+
+def _to_groq_tool_call(call: ToolCall) -> dict[str, Any]:
+    return {
+        "id": call.id,
+        "type": "function",
+        "function": {
+            "name": call.name,
+            "arguments": json.dumps(call.arguments),
+        },
+    }
 
 
 def _parse_response(response: httpx.Response) -> ModelResponse:
     try:
         body = response.json()
         choice = body["choices"][0]
+        message = choice["message"]
         usage = body["usage"]
         return ModelResponse(
-            message=Message("assistant", choice["message"]["content"] or ""),
+            message=AssistantMessage(
+                content=message.get("content") or "",
+                tool_calls=tuple(_parse_tool_call(raw) for raw in message.get("tool_calls") or ()),
+            ),
             usage=Usage(usage["prompt_tokens"], usage["completion_tokens"]),
             stop_reason=_STOP_REASONS.get(choice["finish_reason"], "other"),
         )
+
     except (KeyError, ValueError, IndexError, TypeError) as exc:
-        raise ModelError(f"Invalid Groq response: {exc}") from exc
+        raise ModelError(f"Invalid Groq response: {exc!r}") from exc
+
+
+def _parse_tool_call(raw: dict[str, Any]) -> ToolCall:
+    arguments = json.loads(raw["function"]["arguments"] or "{}")
+    if not isinstance(arguments, dict):
+        raise ValueError(f"tool arguments must be a JSON object, got {type(arguments).__name__}")
+    return ToolCall(id=raw["id"], name=raw["function"]["name"], arguments=arguments)
 
 
 def _error_detail(response: httpx.Response) -> str:
