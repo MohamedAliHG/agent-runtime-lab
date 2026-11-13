@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 StopReason = Literal["end_turn", "max_tokens", "tool_use", "other"]
+TurnStopReason = Literal["end_turn", "max_tokens", "max_steps", "other"]
 
 
 @dataclass(frozen=True)

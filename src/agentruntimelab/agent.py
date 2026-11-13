@@ -2,18 +2,16 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Literal
 
 from agentruntimelab.messages import (
     Message,
     ToolResultMessage,
+    TurnStopReason,
     Usage,
     UserMessage,
 )
 from agentruntimelab.model import ModelProvider
 from agentruntimelab.tools import Tool, execute_tool_call
-
-TurnStopReason = Literal["end_turn", "max_tokens", "max_steps", "other"]
 
 
 @dataclass(frozen=True)
