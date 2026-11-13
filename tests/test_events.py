@@ -46,11 +46,11 @@ ALL_EVENTS = [
     TurnStarted(UserMessage("hi")),
     ModelCallStarted(step=1),
     ModelCallFinished(step=1, response=HEY),
-    ModelCallFailed(step=1, error="ModelError: down", status_code=503),
+    ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503),
     ToolCallStarted(ToolCall(id="c1", name="multiply", arguments={"a": 2, "b": 3})),
     ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
     TurnFinished(stop_reason="end_turn", text="hey"),
-    TurnFailed(error="ModelError: down"),
+    TurnFailed(error_type="ModelError", message="down"),
 ]
 
 

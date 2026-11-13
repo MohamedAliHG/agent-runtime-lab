@@ -84,7 +84,7 @@ class Agent:
         try:
             result = self._run_turn(user=user)
         except BaseException as exc:
-            self._log.append(TurnFailed(error=_describe(exc)))
+            self._log.append(TurnFailed(error_type=type(exc).__name__, message=str(exc)))
             raise
         self._log.append(TurnFinished(stop_reason=result.stop_reason, text=result.text))
         return result
@@ -122,7 +122,10 @@ class Agent:
             response = self._model.complete(self._system_prompt, messages, self._tool_spec)
         except Exception as exc:
             status = exc.status_code if isinstance(exc, ModelError) else None
-            self._log.append(ModelCallFailed(step=step, error=_describe(exc), status_code=status))
+            failed = ModelCallFailed(
+                step=step, error_type=type(exc).__name__, message=str(exc), status_code=status
+            )
+            self._log.append(failed)
             raise
         self._log.append(ModelCallFinished(step=step, response=response))
         return response
@@ -137,9 +140,3 @@ class Agent:
         self, text: str, stop_reason: TurnStopReason, usage: Usage, turn_start: int
     ) -> TurnResult:
         return TurnResult(text, stop_reason, usage, tuple(self._history[turn_start:]))
-
-
-def _describe(exc: BaseException) -> str:
-    """'ModelError: down', or just 'KeyboardInterrupt' when there is no message."""
-    message = str(exc)
-    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__

@@ -32,7 +32,8 @@ class ModelCallFinished:
 @dataclass(frozen=True)
 class ModelCallFailed:
     step: int
-    error: str
+    error_type: str
+    message: str
     status_code: int | None = None
 
 
@@ -54,7 +55,8 @@ class TurnFinished:
 
 @dataclass(frozen=True)
 class TurnFailed:
-    error: str
+    error_type: str
+    message: str
 
 
 Event = (

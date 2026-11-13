@@ -181,8 +181,8 @@ def test_failed_first_call_is_recorded_although_history_is_unchanged() -> None:
     assert agent.log.events == (  # ...but the attempt did happen
         TurnStarted(UserMessage("hello")),
         ModelCallStarted(step=1),
-        ModelCallFailed(step=1, error="ModelError: down", status_code=503),
-        TurnFailed(error="ModelError: down"),
+        ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503),
+        TurnFailed(error_type="ModelError", message="down"),
     )
 
 
@@ -200,8 +200,8 @@ def test_failure_mid_loop_records_the_completed_step_and_the_failed_one() -> Non
         ToolCallStarted(multiply_call("c1", 2, 3)),
         ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
         ModelCallStarted(step=2),
-        ModelCallFailed(step=2, error="ModelError: down", status_code=503),
-        TurnFailed(error="ModelError: down"),
+        ModelCallFailed(step=2, error_type="ModelError", message="down", status_code=503),
+        TurnFailed(error_type="ModelError", message="down"),
     )
 
 
@@ -214,7 +214,8 @@ def test_unexpected_exception_from_the_model_is_recorded_without_status() -> Non
     failed = agent.log.events[2]
     assert isinstance(failed, ModelCallFailed)
     assert failed.status_code is None
-    assert failed.error.startswith("RuntimeError: ")
+    assert failed.error_type == "RuntimeError"
+    assert "no more responses" in failed.message
     assert isinstance(agent.log.events[-1], TurnFailed)
 
 
@@ -236,7 +237,7 @@ def test_interrupt_inside_a_tool_leaves_a_started_call_with_no_finish() -> None:
     assert agent.log.events[-3:] == (
         ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
         ToolCallStarted(multiply_call("c2", 0, 0)),
-        TurnFailed(error="KeyboardInterrupt"),
+        TurnFailed(error_type="KeyboardInterrupt", message=""),
     )
 
 
