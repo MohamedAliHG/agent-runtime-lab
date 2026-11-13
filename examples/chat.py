@@ -7,10 +7,23 @@ Usage:
 
 import os
 import sys
+from collections.abc import Sequence
 
 from demo_tools import TOOLS
 
 from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.events import (
+    Event,
+    LoggedEvent,
+    ModelCallFailed,
+    ModelCallFinished,
+    ModelCallStarted,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
 from agentruntimelab.messages import AssistantMessage, ToolResultMessage
 from agentruntimelab.model import ModelError
 from agentruntimelab.providers.groq import GroqProvider
@@ -33,6 +46,52 @@ def print_turn(result: TurnResult) -> None:
         print(f"  [stopped: {result.stop_reason}]")
 
 
+def short(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "..."
+
+
+def describe(event: Event) -> str:
+    """One line per event, for humans. The event itself stays structured data."""
+    match event:
+        case TurnStarted(message=message):
+            return f"turn started: {short(message.content)!r}"
+        case ModelCallStarted(step=step):
+            return f"model call, step {step}"
+        case ModelCallFinished(step=step, response=response):
+            calls = ", ".join(call.name for call in response.message.tool_calls)
+            said = f"asks for {calls}" if calls else repr(short(response.message.content))
+            usage = response.usage
+            return (
+                f"model answered, step {step}: {said} "
+                f"[{response.stop_reason}, in={usage.input_tokens} out={usage.output_tokens}]"
+            )
+        case ModelCallFailed(step=step, error_type=error_type, message=message, status_code=code):
+            return f"model FAILED, step {step}: {error_type} (status {code}): {short(message)}"
+        case ToolCallStarted(call=call):
+            return f"tool started: {call.name}({call.arguments})"
+        case ToolCallFinished(result=result):
+            outcome = "ERROR" if result.is_error else "returned"
+            return f"tool {outcome}: {result.name} -> {short(result.content)!r}"
+        case TurnFinished(stop_reason=stop_reason):
+            return f"turn finished: {stop_reason}"
+        case TurnFailed(error_type=error_type, message=message):
+            return f"turn FAILED: {error_type}: {short(message)}"
+        case _:
+            return repr(event)
+
+
+def print_trace(entries: Sequence[LoggedEvent]) -> None:
+    """The whole log, with the time elapsed since the previous event"""
+    if not entries:
+        print(" (no events yet)")
+        return
+    previous = entries[0].timestamp
+    for entry in entries:
+        elapsed = (entry.timestamp - previous).total_seconds()
+        previous = entry.timestamp
+        print(f"  #{entry.seq:<3} {elapsed:+7.3f}s  {describe(entry.event)}")
+
+
 def main() -> None:
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
@@ -42,6 +101,7 @@ def main() -> None:
         GroqProvider(api_key=api_key, model=model), system_prompt=SYSTEM_PROMPT, tools=TOOLS
     )
     print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
+    print("/trace shows everything that happened. Ctrl-D or /quit to exit.\n")
     print("Ctrl-D or /quit to exit.\n")
 
     while True:
@@ -54,6 +114,9 @@ def main() -> None:
             print("Exiting.")
             break
         if not text:
+            continue
+        if text == "/trace":
+            print_trace(agent.log.entries)
             continue
 
         try:
