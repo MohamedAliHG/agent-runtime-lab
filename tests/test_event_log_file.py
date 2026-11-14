@@ -6,9 +6,13 @@
   died mid-write) is dropped and cut off the file, so appends start clean.
 - Anything else wrong in the file is corruption, not a crash: refuse to load,
   and don't modify the file.
+- One writer at a time: while a log is open, opening the same file again is
+  refused before anything is read or cut. The lock dies with the process.
 """
 
 import os
+import subprocess
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +22,7 @@ import pytest
 from agentruntimelab import event_log
 from agentruntimelab.agent import Agent
 from agentruntimelab.codec import decode_entry, encode_entry
-from agentruntimelab.event_log import EventLog
+from agentruntimelab.event_log import EventLog, LogLockedError
 from agentruntimelab.events import (
     LoggedEvent,
     ModelCallStarted,
@@ -215,3 +219,87 @@ def test_corrupt_file_is_refused_and_left_untouched(
         EventLog.open(path)
 
     assert path.read_bytes() == damaged  # not even the torn tail was cut
+
+
+# --- one writer at a time -----------------------------------------------------------
+
+# A separate process that opens the log, appends, says so, then waits to be killed.
+WRITER = """
+import sys, time
+from agentruntimelab.event_log import EventLog
+from agentruntimelab.events import ModelCallStarted
+
+log = EventLog.open(sys.argv[1])
+log.append(ModelCallStarted(step=1))
+print("locked", flush=True)
+time.sleep(60)
+"""
+
+
+def test_a_second_open_of_the_same_file_is_refused(tmp_path: Path) -> None:
+    """Two writers would both append seq n+1 and leave a file that can't be loaded."""
+    path = tmp_path / "session.jsonl"
+
+    with EventLog.open(path), pytest.raises(LogLockedError):
+        EventLog.open(path)
+
+
+def test_closing_releases_the_lock(tmp_path: Path) -> None:
+    path = tmp_path / "session.jsonl"
+    EventLog.open(path).close()
+
+    with EventLog.open(path) as log:
+        assert log.entries == ()
+
+
+def test_a_refused_open_does_not_cut_the_writers_line_in_progress(tmp_path: Path) -> None:
+    """A line without its newline yet may be a live write, not a crash fragment.
+
+    Recovery may only cut it while no one else is writing: lock first, then load.
+    """
+    path = tmp_path / "session.jsonl"
+    with EventLog.open(path) as writer:
+        writer.append(ModelCallStarted(step=1))
+        with path.open("ab") as file:
+            file.write(b'{"v": 1, "seq": 2, "timest')  # the writer is halfway through a line
+        in_progress = path.read_bytes()
+
+        with pytest.raises(LogLockedError):
+            EventLog.open(path)
+
+        assert path.read_bytes() == in_progress
+
+
+def test_a_refused_corrupt_file_is_not_left_locked(tmp_path: Path) -> None:
+    """A failed open must release the lock, even while the caller still holds the error."""
+    path = tmp_path / "session.jsonl"
+    path.write_bytes(b"garbage\n")
+
+    with pytest.raises(ValueError) as refused:  # kept alive: its traceback holds open's frame
+        EventLog.open(path)
+
+    path.write_bytes(b"")  # repaired
+    with EventLog.open(path) as log:
+        assert log.entries == ()
+    assert refused.type is ValueError
+
+
+def test_a_killed_writer_does_not_leave_the_file_locked(tmp_path: Path) -> None:
+    """The kernel drops the lock with the process: no stale lock after kill -9."""
+    path = tmp_path / "session.jsonl"
+    child = subprocess.Popen(
+        [sys.executable, "-c", WRITER, str(path)], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == "locked\n"
+        with pytest.raises(LogLockedError):  # the child really holds it...
+            EventLog.open(path)
+    finally:
+        child.kill()  # SIGKILL: no close(), no cleanup, no finally in the child
+        child.wait(timeout=10)
+        if child.stdout is not None:
+            child.stdout.close()
+
+    with EventLog.open(path) as log:  # ...and the kill released it
+        assert log.events == (ModelCallStarted(step=1),)

@@ -1,5 +1,6 @@
 """The event log: an append-only record of events, in memory and optionally on disk."""
 
+import fcntl
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -11,6 +12,10 @@ from agentruntimelab.codec import decode_entry, encode_entry
 from agentruntimelab.events import Event, LoggedEvent
 
 Clock = Callable[[], datetime]
+
+
+class LogLockedError(Exception):
+    """The log file is already open for writing, by this process or another."""
 
 
 def utc_now() -> datetime:
@@ -30,11 +35,26 @@ class EventLog:
 
     @classmethod
     def open(cls, path: str | Path, clock: Clock = utc_now) -> Self:
-        """Load the entries already in the file (creating it if needed), then append to it."""
+        """Lock the file (creating it if needed), load its entries, then append to it.
+
+        Raises LogLockedError if the file is already open for writing. The lock
+        is released by close(), or by the kernel if the process dies.
+        """
         path = Path(path)
+        file = path.open("ab")
+        try:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            file.close()
+            raise LogLockedError(f"{path} is already open by another writer") from None
+        try:
+            entries = _load(path)
+        except BaseException:
+            file.close()
+            raise
         log = cls(clock)
-        log._entries = _load(path)
-        log._file = path.open("ab")
+        log._entries = entries
+        log._file = file
         return log
 
     def append(self, event: Event) -> LoggedEvent:
@@ -76,9 +96,6 @@ def _load(path: Path) -> list[LoggedEvent]:
     Raises ValueError, without touching the file, if a committed line is invalid or
     out of sequence. Otherwise cuts off a torn last line left by a crash mid-write.
     """
-    if not path.exists():
-        return []
-
     raw = path.read_bytes()
     committed = raw.rfind(b"\n") + 1
     entries: list[LoggedEvent] = []
