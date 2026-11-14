@@ -9,9 +9,9 @@ interrupted tools, per-call usage and turn boundaries.
 import pytest
 
 from agentruntimelab.agent import Agent
+from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
     Event,
-    EventLog,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,

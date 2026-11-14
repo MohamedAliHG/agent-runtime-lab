@@ -3,8 +3,8 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
-    EventLog,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,

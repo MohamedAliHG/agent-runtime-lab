@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
     Event,
-    EventLog,
     LoggedEvent,
     ModelCallFailed,
     ModelCallFinished,
