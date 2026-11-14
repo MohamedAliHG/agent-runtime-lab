@@ -6,6 +6,10 @@ additionally records what history deliberately leaves out: failed calls,
 interrupted tools, per-call usage and turn boundaries.
 """
 
+import os
+from collections.abc import Callable
+from pathlib import Path
+
 import pytest
 
 from agentruntimelab.agent import Agent
@@ -15,6 +19,7 @@ from agentruntimelab.events import (
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -31,6 +36,7 @@ from agentruntimelab.messages import (
     UserMessage,
 )
 from agentruntimelab.model import ModelError, ScriptedModel
+from agentruntimelab.state import fold
 from agentruntimelab.tools import Tool, ToolSpec
 
 
@@ -91,7 +97,7 @@ def test_text_turn_records_start_one_model_call_and_finish() -> None:
 
     agent.send("hello")
 
-    assert agent.log.events == (
+    assert agent.log.events[1:] == (  # [0] is SessionStarted
         TurnStarted(UserMessage("hello")),
         ModelCallStarted(step=1),
         ModelCallFinished(step=1, response=hi),
@@ -105,7 +111,7 @@ def test_tool_turn_records_every_call_and_execution_in_order() -> None:
 
     agent.send("2x3?")
 
-    assert agent.log.events == (
+    assert agent.log.events[1:] == (
         TurnStarted(UserMessage("2x3?")),
         ModelCallStarted(step=1),
         ModelCallFinished(step=1, response=ask),
@@ -178,7 +184,7 @@ def test_failed_first_call_is_recorded_although_history_is_unchanged() -> None:
         agent.send("hello")
 
     assert agent.history == ()  # all-or-nothing: nothing happened in the world...
-    assert agent.log.events == (  # ...but the attempt did happen
+    assert agent.log.events[1:] == (  # ...but the attempt did happen
         TurnStarted(UserMessage("hello")),
         ModelCallStarted(step=1),
         ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503),
@@ -195,7 +201,7 @@ def test_failure_mid_loop_records_the_completed_step_and_the_failed_one() -> Non
     with pytest.raises(ModelError):
         agent.send("2x3?")
 
-    assert agent.log.events[2:] == (
+    assert agent.log.events[3:] == (
         ModelCallFinished(step=1, response=ask),
         ToolCallStarted(multiply_call("c1", 2, 3)),
         ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
@@ -211,7 +217,7 @@ def test_unexpected_exception_from_the_model_is_recorded_without_status() -> Non
     with pytest.raises(RuntimeError):
         agent.send("hello")
 
-    failed = agent.log.events[2]
+    failed = agent.log.events[3]
     assert isinstance(failed, ModelCallFailed)
     assert failed.status_code is None
     assert failed.error_type == "RuntimeError"
@@ -289,7 +295,7 @@ def test_one_log_spans_all_turns_with_contiguous_sequence_numbers() -> None:
     agent.send("one")
     agent.send("two")
 
-    assert [entry.seq for entry in agent.log.entries] == list(range(1, 9))
+    assert [entry.seq for entry in agent.log.entries] == list(range(1, 10))
 
 
 def test_agent_records_into_a_provided_log() -> None:
@@ -299,7 +305,28 @@ def test_agent_records_into_a_provided_log() -> None:
     agent.send("hello")
 
     assert agent.log is log
-    assert len(log.entries) == 4
+    assert len(log.entries) == 5
+
+
+def test_a_new_agent_records_its_configuration_first() -> None:
+    agent = Agent(
+        ScriptedModel([]), system_prompt="Be brief.", tools=[make_multiply()], max_steps=3
+    )
+
+    assert agent.log.events == (
+        SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=3),
+    )
+
+
+def test_an_agent_refuses_a_log_that_already_has_events() -> None:
+    """Until restore exists (B3), adopting old events would make the log lie."""
+    log = EventLog()
+    Agent(ScriptedModel([]), log=log)
+
+    with pytest.raises(ValueError):
+        Agent(ScriptedModel([]), log=log)
+
+    assert len(log.entries) == 1
 
 
 def test_agents_get_separate_logs_by_default() -> None:
@@ -308,5 +335,91 @@ def test_agents_get_separate_logs_by_default() -> None:
 
     a.send("hello")
 
-    assert len(a.log.entries) == 4
-    assert b.log.entries == ()
+    assert len(a.log.entries) == 5
+    assert len(b.log.entries) == 1  # only its SessionStarted
+
+
+# --- the agent's state is the fold of its log ---------------------------------------
+
+
+def run_text(agent: Agent) -> None:
+    agent.send("hello")
+
+
+def run_tools_then_text(agent: Agent) -> None:
+    agent.send("2x3?")
+
+
+def run_into_max_steps(agent: Agent) -> None:
+    agent.send("loop")
+
+
+def run_into_model_error_after_a_step(agent: Agent) -> None:
+    with pytest.raises(ModelError):
+        agent.send("2x3?")
+
+
+def run_into_interrupt_mid_step(agent: Agent) -> None:
+    with pytest.raises(KeyboardInterrupt):
+        agent.send("go")
+
+
+SCENARIOS = [
+    ([reply("hi")], run_text),
+    ([calls(multiply_call("c1", 2, 3)), reply("6")], run_tools_then_text),
+    ([calls(multiply_call(f"c{i}", i, i)) for i in range(1, 4)], run_into_max_steps),
+    (
+        [calls(multiply_call("c1", 2, 3)), ModelError("down", status_code=503)],
+        run_into_model_error_after_a_step,
+    ),
+    (
+        [calls(multiply_call("c1", 2, 3), multiply_call("c2", 0, 0))],
+        run_into_interrupt_mid_step,
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("script", "run"), SCENARIOS, ids=["text", "tools", "max-steps", "model-error", "interrupt"]
+)
+def test_history_and_usage_are_the_fold_of_the_log(
+    script: list[ModelResponse | Exception], run: Callable[[Agent], None]
+) -> None:
+    """What makes restore possible: folding the log rebuilds the agent's state exactly."""
+    agent = Agent(ScriptedModel([reply("ok"), *script]), tools=[make_multiply()], max_steps=2)
+    agent.send("first")  # a committed turn before the scenario
+    run(agent)
+
+    state = fold(agent.log.events)
+    assert state.history == agent.history
+    assert state.usage == agent.total_usage
+    assert not state.in_turn
+
+
+def test_an_impossible_event_is_refused_before_it_is_written() -> None:
+    """Validate, then persist: the log never holds an event the state rejected."""
+    agent = Agent(ScriptedModel([]))
+
+    with pytest.raises(ValueError):
+        agent._record(TurnFinished(stop_reason="end_turn", text=""))  # no turn is open
+
+    assert len(agent.log.entries) == 1
+
+
+def test_an_event_that_fails_to_persist_does_not_change_the_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persist, then publish: if TurnStarted can't be written, no turn is open."""
+    real_fsync = os.fsync
+
+    def broken_fsync(fd: int) -> None:
+        raise OSError("disk full")
+
+    with EventLog.open(tmp_path / "session.jsonl") as log:
+        agent = Agent(ScriptedModel([reply("hi")]), log=log)
+        monkeypatch.setattr(os, "fsync", broken_fsync)
+        with pytest.raises(OSError):
+            agent.send("hello")
+        monkeypatch.setattr(os, "fsync", real_fsync)
+
+        assert agent.send("hello").text == "hi"  # not "a turn is already open"

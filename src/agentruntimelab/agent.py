@@ -5,9 +5,11 @@ from dataclasses import dataclass
 
 from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
+    Event,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -18,12 +20,12 @@ from agentruntimelab.messages import (
     Message,
     ModelResponse,
     ToolCall,
-    ToolResultMessage,
     TurnStopReason,
     Usage,
     UserMessage,
 )
 from agentruntimelab.model import ModelError, ModelProvider
+from agentruntimelab.state import AgentState, apply
 from agentruntimelab.tools import Tool, execute_tool_call
 
 
@@ -58,19 +60,23 @@ class Agent:
         self._max_steps = max_steps
         self._model = model
         self._system_prompt = system_prompt
-        self._history: list[Message] = []
-        self._total_usage = Usage()
         self._log = log if log is not None else EventLog()
+        if self._log.entries:
+            raise ValueError(
+                "this log already has events; restoring from a log isn't supported yet"
+            )
+        self._state = AgentState()
+        self._record(SessionStarted(system_prompt, tuple(self._tools), max_steps))
 
     @property
     def history(self) -> tuple[Message, ...]:
         """The conversation history."""
-        return tuple(self._history)
+        return self._state.history
 
     @property
     def total_usage(self) -> Usage:
         """The total usage of the model."""
-        return self._total_usage
+        return self._state.usage
 
     @property
     def log(self) -> EventLog:
@@ -79,45 +85,46 @@ class Agent:
 
     def send(self, text: str) -> TurnResult:
         """Run one turn and record it: TurnStarted, then TurnFinished or TurnFailed"""
-        user = UserMessage(content=text)
-        self._log.append(TurnStarted(user))
+        self._record(TurnStarted(UserMessage(content=text)))
         try:
-            result = self._run_turn(user=user)
+            result = self._run_turn()
         except BaseException as exc:
-            self._log.append(TurnFailed(error_type=type(exc).__name__, message=str(exc)))
+            self._record(TurnFailed(error_type=type(exc).__name__, message=str(exc)))
             raise
-        self._log.append(TurnFinished(stop_reason=result.stop_reason, text=result.text))
+        self._record(TurnFinished(stop_reason=result.stop_reason, text=result.text))
         return result
 
-    def _run_turn(self, user: UserMessage) -> TurnResult:
+    def _record(self, event: Event) -> None:
+        """The only way the agent's state changes: validate, persist, then publish"""
+        state = apply(self._state, event)
+        self._log.append(event)
+        self._state = state
+
+    def _run_turn(self) -> TurnResult:
         """Run the loop until the model answers without tools, or max_steps is hit.
 
         History is committed one step at a time. A failure on the first model call
         leaves the agent unchanged; a later failure keeps the completed steps,
         because their tool calls really happened.
         """
-        turn_start = len(self._history)
+        turn_start = len(self._state.history)
         turn_usage = Usage()
-        pending: list[Message] = [user]
         for step in range(1, self._max_steps + 1):
-            response = self._call_model(step, [*self._history, *pending])
+            response = self._call_model(step, [*self._state.history, *self._state.pending])
             turn_usage += response.usage
-            self._total_usage += response.usage
             reply = response.message
 
             if not reply.tool_calls:
-                self._history.extend([*pending, reply])
                 stop: TurnStopReason = (
                     "other" if response.stop_reason == "tool_use" else response.stop_reason
                 )
                 return self._result(reply.content, stop, turn_usage, turn_start)
-            results: list[ToolResultMessage] = [self._run_tool(call) for call in reply.tool_calls]
-            self._history.extend([*pending, reply, *results])
-            pending = []
+            for call in reply.tool_calls:
+                self._run_tool(call)
         return self._result("", "max_steps", turn_usage, turn_start)
 
     def _call_model(self, step: int, messages: list[Message]) -> ModelResponse:
-        self._log.append(ModelCallStarted(step=step))
+        self._record(ModelCallStarted(step=step))
         try:
             response = self._model.complete(self._system_prompt, messages, self._tool_spec)
         except Exception as exc:
@@ -125,18 +132,16 @@ class Agent:
             failed = ModelCallFailed(
                 step=step, error_type=type(exc).__name__, message=str(exc), status_code=status
             )
-            self._log.append(failed)
+            self._record(failed)
             raise
-        self._log.append(ModelCallFinished(step=step, response=response))
+        self._record(ModelCallFinished(step=step, response=response))
         return response
 
-    def _run_tool(self, call: ToolCall) -> ToolResultMessage:
-        self._log.append(ToolCallStarted(call))
-        result = execute_tool_call(call, self._tools)
-        self._log.append(ToolCallFinished(result))
-        return result
+    def _run_tool(self, call: ToolCall) -> None:
+        self._record(ToolCallStarted(call))
+        self._record(ToolCallFinished(execute_tool_call(call, self._tools)))
 
     def _result(
         self, text: str, stop_reason: TurnStopReason, usage: Usage, turn_start: int
     ) -> TurnResult:
-        return TurnResult(text, stop_reason, usage, tuple(self._history[turn_start:]))
+        return TurnResult(text, stop_reason, usage, self._state.history[turn_start:])
