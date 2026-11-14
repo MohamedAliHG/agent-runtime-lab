@@ -318,17 +318,6 @@ def test_a_new_agent_records_its_configuration_first() -> None:
     )
 
 
-def test_an_agent_refuses_a_log_that_already_has_events() -> None:
-    """Until restore exists (B3), adopting old events would make the log lie."""
-    log = EventLog()
-    Agent(ScriptedModel([]), log=log)
-
-    with pytest.raises(ValueError):
-        Agent(ScriptedModel([]), log=log)
-
-    assert len(log.entries) == 1
-
-
 def test_agents_get_separate_logs_by_default() -> None:
     model = ScriptedModel([reply("for A"), reply("for B")])
     a, b = Agent(model), Agent(model)

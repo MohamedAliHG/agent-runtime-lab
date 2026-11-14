@@ -25,7 +25,7 @@ from agentruntimelab.messages import (
     UserMessage,
 )
 from agentruntimelab.model import ModelError, ModelProvider
-from agentruntimelab.state import AgentState, apply
+from agentruntimelab.state import apply, fold
 from agentruntimelab.tools import Tool, execute_tool_call
 
 
@@ -61,12 +61,16 @@ class Agent:
         self._model = model
         self._system_prompt = system_prompt
         self._log = log if log is not None else EventLog()
-        if self._log.entries:
+        self._state = fold(self._log.events)  # empty log: AgentState(); raises if nonsense
+        config = SessionStarted(system_prompt, tuple(self._tools), max_steps)
+        if self._state.config is None:
+            self._record(config)
+        elif self._state.config != config:
             raise ValueError(
-                "this log already has events; restoring from a log isn't supported yet"
+                f"the log was recorded with {self._state.config}, but this agent has {config}"
             )
-        self._state = AgentState()
-        self._record(SessionStarted(system_prompt, tuple(self._tools), max_steps))
+        if self._state.in_turn:
+            self._record(TurnFailed("Abandoned", "the process ended before the turn finished"))
 
     @property
     def history(self) -> tuple[Message, ...]:
