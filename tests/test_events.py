@@ -18,6 +18,7 @@ from agentruntimelab.events import (
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -47,6 +48,7 @@ def fake_clock(
 HEY = ModelResponse(AssistantMessage("hey"), Usage(3, 1), "end_turn")
 
 ALL_EVENTS: list[Event] = [
+    SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=10),
     TurnStarted(UserMessage("hi")),
     ModelCallStarted(step=1),
     ModelCallFinished(step=1, response=HEY),

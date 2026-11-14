@@ -13,6 +13,15 @@ from agentruntimelab.messages import (
 
 
 @dataclass(frozen=True)
+class SessionStarted:
+    """The configuration the session runs under. Always the first event of a log"""
+
+    system_prompt: str | None
+    tool_names: tuple[str, ...]
+    max_steps: int
+
+
+@dataclass(frozen=True)
 class TurnStarted:
     message: UserMessage
 
@@ -59,7 +68,8 @@ class TurnFailed:
 
 
 Event = (
-    TurnStarted
+    SessionStarted
+    | TurnStarted
     | ModelCallStarted
     | ModelCallFinished
     | ModelCallFailed

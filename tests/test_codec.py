@@ -20,6 +20,7 @@ from agentruntimelab.events import (
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -39,6 +40,8 @@ T = datetime(2026, 11, 14, 9, 30, 15, 123456, tzinfo=UTC)
 CALL = ToolCall(id="c1", name="multiply", arguments={"a": 2, "b": 3.5, "nested": {"k": [1, 2]}})
 
 EVERY_KIND: list[Event] = [
+    SessionStarted(system_prompt="Be brief.", tool_names=("multiply", "read"), max_steps=10),
+    SessionStarted(system_prompt=None, tool_names=(), max_steps=1),
     TurnStarted(UserMessage("What's 2 × 3.5?\nThanks")),
     ModelCallStarted(step=1),
     ModelCallFinished(
@@ -77,10 +80,20 @@ def test_every_event_kind_round_trips_unchanged(event: Event) -> None:
 
 def test_tool_calls_come_back_as_a_tuple_not_a_list() -> None:
     """JSON has no tuples. (call,) == [call] is False, so a list would break equality."""
-    decoded = decode_entry(encode_entry(entry(EVERY_KIND[2]))).event
+    response = ModelResponse(AssistantMessage(tool_calls=(CALL,)), Usage(1, 1), "tool_use")
+    decoded = decode_entry(encode_entry(entry(ModelCallFinished(step=1, response=response)))).event
 
     assert isinstance(decoded, ModelCallFinished)
     assert isinstance(decoded.response.message.tool_calls, tuple)
+
+
+def test_tool_names_come_back_as_a_tuple_not_a_list() -> None:
+    """A restored config is compared with ==; ("a",) == ["a"] is False."""
+    started = SessionStarted(system_prompt=None, tool_names=("multiply",), max_steps=3)
+    decoded = decode_entry(encode_entry(entry(started))).event
+
+    assert isinstance(decoded, SessionStarted)
+    assert isinstance(decoded.tool_names, tuple)
 
 
 def test_timestamp_comes_back_timezone_aware_with_microseconds() -> None:
@@ -156,6 +169,12 @@ GOLDEN_V1 = [
         '"message": "down", "status_code": 503}}',
         ModelCallFailed(step=2, error_type="ModelError", message="down", status_code=503),
     ),
+    (  # added after v1 shipped: a new kind is additive, so old lines above still decode
+        '{"v": 1, "seq": 1, "timestamp": "2026-11-14T09:30:15.123456+00:00", '
+        '"type": "SessionStarted", "data": {"system_prompt": "Be brief.", '
+        '"tool_names": ["multiply"], "max_steps": 10}}',
+        SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=10),
+    ),
 ]
 
 
@@ -167,6 +186,7 @@ def test_version_1_lines_still_decode(line: str, expected: Event) -> None:
 # --- malformed input is refused with one exception type -----------------------------
 
 GOOD = encode_entry(entry(ModelCallStarted(step=1)))
+SESSION = encode_entry(entry(SessionStarted(system_prompt=None, tool_names=("a",), max_steps=2)))
 
 
 @pytest.mark.parametrize(
@@ -182,6 +202,8 @@ GOOD = encode_entry(entry(ModelCallStarted(step=1)))
         GOOD.replace('{"step": 1}', '{"step": 1, "extra": true}'),  # unexpected field
         GOOD.replace('"seq": 1, ', ""),  # missing envelope field
         GOOD.replace("2026-11-14T09:30:15.123456+00:00", "yesterday"),  # bad timestamp
+        SESSION.replace('"max_steps": 2', '"max_steps": 2, "model": "x"'),  # unexpected field
+        SESSION.replace('"tool_names": ["a"], ', ""),  # missing field
     ],
     ids=[
         "empty",
@@ -194,6 +216,8 @@ GOOD = encode_entry(entry(ModelCallStarted(step=1)))
         "extra-field",
         "missing-seq",
         "bad-timestamp",
+        "session-extra-field",
+        "session-missing-field",
     ],
 )
 def test_malformed_lines_raise_value_error(line: str) -> None:

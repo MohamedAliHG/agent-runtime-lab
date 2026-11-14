@@ -16,6 +16,7 @@ from agentruntimelab.events import (
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -63,6 +64,8 @@ def decode_entry(line: str) -> LoggedEvent:
 
 def _decode_event(kind: str, data: dict[str, Any]) -> Event:
     match kind:
+        case "SessionStarted":
+            return SessionStarted(**(data | {"tool_names": tuple(data["tool_names"])}))
         case "TurnStarted":
             return TurnStarted(UserMessage(**data["message"]))
         case "ModelCallStarted":
