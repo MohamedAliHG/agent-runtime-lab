@@ -10,6 +10,11 @@ so a file that decodes line by line but makes no sense as a sequence is caught.
 History follows the per-step commit rule from M2: a step's messages enter
 history only once the step is complete — the reply has no tool calls, or the
 last of its tool results has arrived. A turn that ends early drops its open step.
+
+Inside a turn, the state also says where the turn is (its "program counter"),
+so that a turn cut off by a crash can be continued: the last step started, the
+tool calls still to run, and the one running (if the process died there, its
+outcome is unknown). Tool calls run one at a time, in the order requested.
 """
 
 import pytest
@@ -65,6 +70,9 @@ def test_the_initial_state_is_empty() -> None:
     assert state.history == ()
     assert state.usage == Usage()
     assert not state.in_turn
+    assert state.step == 0
+    assert state.calls_left == ()
+    assert state.running is None
 
 
 def test_session_started_stores_the_configuration() -> None:
@@ -173,22 +181,67 @@ def test_usage_counts_every_finished_model_call_even_in_failed_turns() -> None:
     assert state.usage == Usage(10, 2)
 
 
-# --- events that matter to the record, not to the state -----------------------------
+# --- where a turn is: what continuing it needs to know ------------------------------
+
+ASKED: list[Event] = [SESSION, TurnStarted(HELLO), ModelCallStarted(1), finished(1, ASK_BOTH)]
 
 
 @pytest.mark.parametrize(
-    "event",
+    ("events", "step", "calls_left", "running"),
     [
-        ModelCallStarted(step=2),
-        ModelCallFailed(step=2, error_type="ModelError", message="down", status_code=503),
-        ToolCallStarted(C2),
+        ([SESSION, TurnStarted(HELLO)], 0, (), None),  # the model not called yet
+        ([SESSION, TurnStarted(HELLO), ModelCallStarted(1)], 1, (), None),  # waiting for it
+        (ASKED, 1, (C1, C2), None),  # tools requested, none started
+        ([*ASKED, ToolCallStarted(C1)], 1, (C1, C2), C1),  # c1 running: outcome unknown
+        ([*ASKED, ToolCallStarted(C1), ToolCallFinished(R1)], 1, (C2,), None),  # c2 next
+        (
+            [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1), ToolCallStarted(C2)],
+            1,
+            (C2,),
+            C2,
+        ),
+        (
+            [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1)]
+            + [ToolCallStarted(C2), ToolCallFinished(R2), ModelCallStarted(2)],
+            2,
+            (),
+            None,
+        ),  # step 1 complete, waiting for the model again
     ],
-    ids=lambda e: type(e).__name__,
+    ids=[
+        "turn-started",
+        "model-call-started",
+        "tools-requested",
+        "first-tool-running",
+        "first-tool-done",
+        "second-tool-running",
+        "second-model-call",
+    ],
 )
-def test_attempts_and_failed_calls_change_nothing(event: Event) -> None:
-    before = fold([SESSION, TurnStarted(HELLO), ModelCallStarted(1), finished(1, ASK_BOTH)])
+def test_the_state_says_where_the_turn_is(
+    events: list[Event], step: int, calls_left: tuple[ToolCall, ...], running: ToolCall | None
+) -> None:
+    state = fold(events)
 
-    assert apply(before, event) == before
+    assert state.in_turn
+    assert state.step == step
+    assert state.calls_left == calls_left
+    assert state.running == running
+
+
+def test_between_turns_only_config_history_and_usage_survive() -> None:
+    """A turn's position means nothing once the turn is over, however it ended."""
+    state = fold([*ASKED, ToolCallStarted(C1), TurnFailed(error_type="Abandoned", message="")])
+
+    assert state == AgentState(config=SESSION, history=(), usage=ONE_EACH)
+
+
+def test_a_failed_model_call_changes_nothing() -> None:
+    """A fact about one attempt; whether the turn goes on is the loop's decision."""
+    before = fold([SESSION, TurnStarted(HELLO), ModelCallStarted(1)])
+    failed = ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503)
+
+    assert apply(before, failed) == before
 
 
 def test_apply_returns_a_new_state_and_leaves_the_old_one_alone() -> None:
@@ -215,13 +268,13 @@ TURN = TurnStarted(HELLO)
         [SESSION, TurnFinished(stop_reason="end_turn", text="")],
         [SESSION, TurnFailed(error_type="ModelError", message="down")],
         [SESSION, TURN, ToolCallFinished(R1)],
-        [
-            SESSION,
-            TURN,
-            finished(1, AssistantMessage(tool_calls=(C1,))),
-            ToolCallFinished(R1),
-            ToolCallFinished(R2),
-        ],
+        [SESSION, TURN, ToolCallStarted(C1)],
+        [*ASKED, ToolCallFinished(R1)],
+        [*ASKED, ToolCallStarted(C2)],
+        [*ASKED, ToolCallStarted(C1), ToolCallStarted(C2)],
+        [*ASKED, ToolCallStarted(C1), ToolCallFinished(R2)],
+        [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1), ToolCallFinished(R1)],
+        [*ASKED, ModelCallStarted(2)],
     ],
     ids=[
         "turn-before-session",
@@ -231,7 +284,13 @@ TURN = TurnStarted(HELLO)
         "turn-finished-outside-turn",
         "turn-failed-outside-turn",
         "result-nobody-asked-for",
-        "more-results-than-calls",
+        "tool-nobody-asked-for",
+        "finished-without-starting",
+        "started-out-of-order",
+        "two-tools-at-once",
+        "result-for-another-call",
+        "same-result-twice",
+        "model-call-with-tools-unfinished",
     ],
 )
 def test_impossible_sequences_are_refused(events: list[Event]) -> None:
