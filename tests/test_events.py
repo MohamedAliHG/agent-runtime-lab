@@ -6,11 +6,13 @@ sequence number and a timestamp from an injectable clock.
 """
 
 import dataclasses
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from agentruntimelab.events import (
+    Event,
     EventLog,
     LoggedEvent,
     ModelCallFailed,
@@ -34,7 +36,9 @@ from agentruntimelab.messages import (
 T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
-def fake_clock(start: datetime = T0, tick: timedelta = timedelta(seconds=1)):
+def fake_clock(
+    start: datetime = T0, tick: timedelta = timedelta(seconds=1)
+) -> Callable[[], datetime]:
     """A deterministic clock: each call returns the previous time plus one tick."""
     times = iter(start + i * tick for i in range(1_000_000))
     return lambda: next(times)
@@ -42,7 +46,7 @@ def fake_clock(start: datetime = T0, tick: timedelta = timedelta(seconds=1)):
 
 HEY = ModelResponse(AssistantMessage("hey"), Usage(3, 1), "end_turn")
 
-ALL_EVENTS = [
+ALL_EVENTS: list[Event] = [
     TurnStarted(UserMessage("hi")),
     ModelCallStarted(step=1),
     ModelCallFinished(step=1, response=HEY),

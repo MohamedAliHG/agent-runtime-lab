@@ -5,6 +5,7 @@ Tool failures are observations for the model, not exceptions for the caller
 """
 
 import dataclasses
+from typing import Any
 
 import pytest
 
@@ -73,7 +74,7 @@ def test_exception_in_tool_becomes_a_short_error_result() -> None:
         {"a": 6, "b": 7, "c": 8},  # an argument the function doesn't take
     ],
 )
-def test_bad_arguments_from_the_model_become_error_results(arguments: dict) -> None:
+def test_bad_arguments_from_the_model_become_error_results(arguments: dict[str, Any]) -> None:
     """Model-supplied arguments are untrusted; a mismatch is not a crash."""
     call = ToolCall(id="call_4", name="multiply", arguments=arguments)
 
