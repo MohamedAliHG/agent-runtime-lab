@@ -2,9 +2,12 @@
 
 Usage:
     export GROQ_API_KEY=...
-    uv run python examples/chat.py          # optional: GROQ_MODEL=...
+    uv run python examples/chat.py                          # forgotten on exit
+    uv run python examples/chat.py --session chat.jsonl     # saved; rerun to continue
+    (optional: GROQ_MODEL=...; a session may switch models, not prompt or tools)
 """
 
+import argparse
 import os
 import sys
 from collections.abc import Sequence
@@ -12,12 +15,14 @@ from collections.abc import Sequence
 from demo_tools import TOOLS
 
 from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.event_log import EventLog, LogLockedError
 from agentruntimelab.events import (
     Event,
     LoggedEvent,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -53,6 +58,8 @@ def short(text: str, limit: int = 60) -> str:
 def describe(event: Event) -> str:
     """One line per event, for humans. The event itself stays structured data."""
     match event:
+        case SessionStarted(tool_names=tools, max_steps=max_steps):
+            return f"session started: tools {', '.join(tools) or '(none)'}, max_steps {max_steps}"
         case TurnStarted(message=message):
             return f"turn started: {short(message.content)!r}"
         case ModelCallStarted(step=step):
@@ -92,17 +99,44 @@ def print_trace(entries: Sequence[LoggedEvent]) -> None:
         print(f"  #{entry.seq:<3} {elapsed:+7.3f}s  {describe(entry.event)}")
 
 
+def open_log(session: str | None) -> EventLog:
+    """An in-memory log, or the session file (exits with a message if it can't be used)."""
+    if session is None:
+        return EventLog()
+    try:
+        return EventLog.open(session)
+    except (LogLockedError, ValueError) as exc:
+        sys.exit(f"Can't open the session: {exc}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Chat with an agent backed by Groq.")
+    parser.add_argument("--session", help="JSON-lines file to save the chat in and resume from")
+    args = parser.parse_args()
+
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
-    agent = Agent(
-        GroqProvider(api_key=api_key, model=model), system_prompt=SYSTEM_PROMPT, tools=TOOLS
-    )
+
+    with open_log(args.session) as log:
+        try:
+            agent = Agent(
+                GroqProvider(api_key=api_key, model=model),
+                system_prompt=SYSTEM_PROMPT,
+                tools=TOOLS,
+                log=log,
+            )
+        except ValueError as exc:
+            sys.exit(f"Can't continue this session: {exc}")
+        chat(agent, model, args.session)
+
+
+def chat(agent: Agent, model: str, session: str | None) -> None:
     print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
+    if session is not None and agent.history:
+        print(f"Resumed {session}: {len(agent.history)} messages in history.")
     print("/trace shows everything that happened. Ctrl-D or /quit to exit.\n")
-    print("Ctrl-D or /quit to exit.\n")
 
     while True:
         try:

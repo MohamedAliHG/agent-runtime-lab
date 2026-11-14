@@ -8,6 +8,9 @@ build/
 *.egg-info/
 .env
 
+# Chat sessions (examples/chat.py --session): full conversations, never committed
+*.jsonl
+
 # Personal working notes, kept local
 /CLAUDE.md
 /docs/roadmap.md
