@@ -30,7 +30,7 @@ from agentruntimelab.events import (
     TurnResumed,
     TurnStarted,
 )
-from agentruntimelab.messages import AssistantMessage, ToolResultMessage
+from agentruntimelab.messages import AssistantMessage, ToolResultMessage, UserMessage
 from agentruntimelab.model import ModelError
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -137,9 +137,11 @@ def main() -> None:
 
 def chat(agent: Agent, model: str, session: str | None) -> None:
     print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
-    if session is not None and agent.history:
-        print(f"Resumed {session}: {len(agent.history)} messages in history.")
+    if session is not None and (agent.history or agent.unfinished_turn):
+        print(f"Restored {session}: {len(agent.history)} messages in history.")
     print("/trace shows everything that happened. Ctrl-D or /quit to exit.\n")
+    if agent.unfinished_turn is not None:
+        offer_resume(agent, agent.unfinished_turn)
 
     while True:
         try:
@@ -161,6 +163,7 @@ def chat(agent: Agent, model: str, session: str | None) -> None:
         except ModelError as exc:
             print(f"Error: {exc}")
             continue
+        report(agent, result)
 
         print_turn(result)
         total = agent.total_usage
@@ -169,6 +172,36 @@ def chat(agent: Agent, model: str, session: str | None) -> None:
             f"total: in={total.input_tokens} out={total.output_tokens} | "
             f"history: {len(agent.history)} messages]\n"
         )
+
+
+def offer_resume(agent: Agent, turn: UserMessage) -> None:
+    """A turn the last process didn't finish: continue it, or leave it for send() to abandon."""
+    question = f"Your last message was cut off: {short(turn.content)!r}. Resume it? [y/N] "
+    try:
+        wants = input(question).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        wants = False
+        print()
+    if not wants:
+        print("Left as it is: your next message abandons it.\n")
+        return
+    try:
+        result = agent.resume()
+    except ModelError as exc:
+        print(f"Error: {exc}")
+        return
+    report(agent, result)
+
+
+def report(agent: Agent, result: TurnResult) -> None:
+    """The turn's trajectory and answer, then its token usage."""
+    print_turn(result)
+    total = agent.total_usage
+    print(
+        f"  [turn: in={result.usage.input_tokens} out={result.usage.output_tokens} | "
+        f"total: in={total.input_tokens} out={total.output_tokens} | "
+        f"history: {len(agent.history)} messages]\n"
+    )
 
 
 if __name__ == "__main__":
