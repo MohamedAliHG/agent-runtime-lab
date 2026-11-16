@@ -14,12 +14,13 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
     Message,
-    ModelResponse,
     ToolCall,
+    ToolResultMessage,
     TurnStopReason,
     Usage,
     UserMessage,
@@ -37,6 +38,11 @@ class TurnResult:
     stop_reason: TurnStopReason
     usage: Usage
     messages: tuple[Message, ...]  # all messages sent and received in this turn
+
+
+UNKNOWN_OUTCOME = (
+    "The process stopped while this tool was running; it may or may not have taken effect."
+)
 
 
 class Agent:
@@ -69,8 +75,6 @@ class Agent:
             raise ValueError(
                 f"the log was recorded with {self._state.config}, but this agent has {config}"
             )
-        if self._state.in_turn:
-            self._record(TurnFailed("Abandoned", "the process ended before the turn finished"))
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -83,20 +87,26 @@ class Agent:
         return self._state.usage
 
     @property
+    def unfinished_turn(self) -> UserMessage | None:
+        """The message of a turn that was cut off (the process died); resume() continues it."""
+        return self._state.turn
+
+    @property
     def log(self) -> EventLog:
         """The record of everything that happen, including what history leaves out"""
         return self._log
 
     def send(self, text: str) -> TurnResult:
-        """Run one turn and record it: TurnStarted, then TurnFinished or TurnFailed"""
+        """Run one turn and record it. An unfinished turn is abandoned first."""
+        if self._state.in_turn:
+            self._record(TurnFailed("Abandoned", "a new message was sent instead of resuming"))
         self._record(TurnStarted(UserMessage(content=text)))
-        try:
-            result = self._run_turn()
-        except BaseException as exc:
-            self._record(TurnFailed(error_type=type(exc).__name__, message=str(exc)))
-            raise
-        self._record(TurnFinished(stop_reason=result.stop_reason, text=result.text))
-        return result
+        return self._run_turn()
+
+    def resume(self) -> TurnResult:
+        """Continue the unfinished turn from where its log stops. ValueError if there is none."""
+        self._record(TurnResumed())  # refused outside a turn, before anything is written
+        return self._run_turn()
 
     def _record(self, event: Event) -> None:
         """The only way the agent's state changes: validate, persist, then publish"""
@@ -105,29 +115,39 @@ class Agent:
         self._state = state
 
     def _run_turn(self) -> TurnResult:
-        """Run the loop until the model answers without tools, or max_steps is hit.
+        """Run the open turn to its end and record how it ended: TurnFinished or TurnFailed."""
+        try:
+            result = self._continue_turn()
+        except BaseException as exc:
+            self._record(TurnFailed(error_type=type(exc).__name__, message=str(exc)))
+            raise
+        self._record(TurnFinished(stop_reason=result.stop_reason, text=result.text))
+        return result
 
-        History is committed one step at a time. A failure on the first model call
-        leaves the agent unchanged; a later failure keeps the completed steps,
-        because their tool calls really happened.
+    def _continue_turn(self) -> TurnResult:
+        """Do what the state says comes next, until the turn has a result.
+
+        The next action depends only on the state, never on local variables, so a
+        new process continues a turn exactly where the old one's log stops.
         """
-        turn_start = len(self._state.history)
-        turn_usage = Usage()
-        for step in range(1, self._max_steps + 1):
-            response = self._call_model(step, [*self._state.history, *self._state.pending])
-            turn_usage += response.usage
-            reply = response.message
-
-            if not reply.tool_calls:
+        while True:
+            state = self._state
+            if state.running is not None:  # only after a crash
+                self._finish_interrupted(state.running)
+            elif state.calls_left:
+                self._run_tool(state.calls_left[0])
+            elif state.answer is not None:
+                answer = state.answer
                 stop: TurnStopReason = (
-                    "other" if response.stop_reason == "tool_use" else response.stop_reason
+                    "other" if answer.stop_reason == "tool_use" else answer.stop_reason
                 )
-                return self._result(reply.content, stop, turn_usage, turn_start)
-            for call in reply.tool_calls:
-                self._run_tool(call)
-        return self._result("", "max_steps", turn_usage, turn_start)
+                return self._result(answer.message.content, stop)
+            elif state.step >= self._max_steps:
+                return self._result("", "max_steps")
+            else:
+                self._call_model(state.step + 1, [*state.history, *state.pending])
 
-    def _call_model(self, step: int, messages: list[Message]) -> ModelResponse:
+    def _call_model(self, step: int, messages: list[Message]) -> None:
         self._record(ModelCallStarted(step=step))
         try:
             response = self._model.complete(self._system_prompt, messages, self._tool_spec)
@@ -139,13 +159,25 @@ class Agent:
             self._record(failed)
             raise
         self._record(ModelCallFinished(step=step, response=response))
-        return response
 
     def _run_tool(self, call: ToolCall) -> None:
         self._record(ToolCallStarted(call))
         self._record(ToolCallFinished(execute_tool_call(call, self._tools)))
 
-    def _result(
-        self, text: str, stop_reason: TurnStopReason, usage: Usage, turn_start: int
-    ) -> TurnResult:
-        return TurnResult(text, stop_reason, usage, self._state.history[turn_start:])
+    def _finish_interrupted(self, call: ToolCall) -> None:
+        """A call the dead process started but never finished: it may have taken effect.
+
+        Run it again only if that is safe; otherwise tell the model the outcome is unknown.
+        """
+        tool = self._tools.get(call.name)
+        if tool is not None and tool.idempotent:
+            result = execute_tool_call(call, self._tools)
+        else:
+            result = ToolResultMessage(
+                call_id=call.id, name=call.name, content=UNKNOWN_OUTCOME, is_error=True
+            )
+        self._record(ToolCallFinished(result))
+
+    def _result(self, text: str, stop_reason: TurnStopReason) -> TurnResult:
+        state = self._state
+        return TurnResult(text, stop_reason, state.turn_usage, state.history[state.turn_start :])

@@ -22,6 +22,9 @@ class Tool:
 
     spec: ToolSpec
     function: Callable[..., str]
+    # Safe to run twice: True lets the harness re-run a call whose outcome is unknown
+    # (the process died while it ran). Harness policy: the model never sees it.
+    idempotent: bool = False
 
 
 def execute_tool_call(call: ToolCall, tools: Mapping[str, Tool]) -> ToolResultMessage:

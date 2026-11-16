@@ -99,3 +99,10 @@ def test_tool_spec_carries_no_implementation() -> None:
         "description",
         "parameters",
     }
+
+
+def test_a_tool_is_not_idempotent_unless_it_says_so() -> None:
+    """Re-running a call whose outcome is unknown must be opted into: assuming a
+    tool is safe to repeat could send an email or charge a card twice."""
+    assert TOOLS["multiply"].idempotent is False
+    assert Tool(TOOLS["multiply"].spec, multiply, idempotent=True).idempotent is True

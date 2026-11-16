@@ -6,8 +6,8 @@
   next call sees the old conversation.
 - It must be configured as the log says (SessionStarted): a different system
   prompt, tool set or max_steps is refused, and nothing is written.
-- A turn the previous process never finished (killed mid-turn) is closed with
-  TurnFailed("Abandoned"); its open step is dropped, its completed steps stay.
+- A turn the previous process never finished (killed mid-turn) stays open:
+  see test_resume.py.
 - A log whose events make no sense as a sequence is refused.
 """
 
@@ -19,12 +19,7 @@ from agentruntimelab.agent import Agent
 from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
     Event,
-    ModelCallFinished,
-    ModelCallStarted,
     SessionStarted,
-    ToolCallFinished,
-    ToolCallStarted,
-    TurnFailed,
     TurnFinished,
     TurnStarted,
 )
@@ -32,7 +27,6 @@ from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
     ToolCall,
-    ToolResultMessage,
     Usage,
     UserMessage,
 )
@@ -178,82 +172,6 @@ def test_a_different_configuration_is_refused_and_nothing_is_written(
         )
 
     assert path.read_bytes() == before
-
-
-def test_a_refused_agent_does_not_close_an_abandoned_turn(tmp_path: Path) -> None:
-    """Check first, then write: a misconfigured agent must leave the session as it was."""
-    path = tmp_path / "session.jsonl"
-    write_log(path, [SESSION, TurnStarted(UserMessage("lost")), ModelCallStarted(step=1)])
-    before = path.read_bytes()
-
-    with EventLog.open(path) as log, pytest.raises(ValueError):
-        Agent(ScriptedModel([]), system_prompt="Be verbose.", tools=[multiply_tool()], log=log)
-
-    assert path.read_bytes() == before
-
-
-# --- a session whose process died mid-turn -----------------------------------------
-
-
-def test_an_abandoned_turn_is_closed_when_the_session_is_restored(tmp_path: Path) -> None:
-    path = tmp_path / "session.jsonl"
-    write_log(
-        path,
-        [
-            SESSION,
-            TurnStarted(UserMessage("2x3?")),
-            ModelCallStarted(step=1),
-            ModelCallFinished(step=1, response=asks(call("c1", 2, 3))),
-            ToolCallStarted(call("c1", 2, 3)),  # killed while the tool ran
-        ],
-    )
-
-    restored, _ = agent_on(path)
-    restored.log.close()
-
-    assert restored.log.events[-1] == TurnFailed(
-        error_type="Abandoned", message="the process ended before the turn finished"
-    )
-    assert restored.history == ()  # the open step is dropped, as for any failed turn
-    assert restored.total_usage == Usage(2, 2)  # but its tokens were spent
-
-
-def test_an_abandoned_turn_keeps_its_completed_steps(tmp_path: Path) -> None:
-    path = tmp_path / "session.jsonl"
-    step_one = asks(call("c1", 2, 3))
-    result = ToolResultMessage(call_id="c1", name="multiply", content="6")
-    write_log(
-        path,
-        [
-            SESSION,
-            TurnStarted(UserMessage("2x3, then 4x5?")),
-            ModelCallStarted(step=1),
-            ModelCallFinished(step=1, response=step_one),
-            ToolCallStarted(call("c1", 2, 3)),
-            ToolCallFinished(result),  # step 1 complete
-            ModelCallStarted(step=2),  # killed while waiting for the model
-        ],
-    )
-
-    restored, _ = agent_on(path)
-    restored.log.close()
-
-    assert restored.history == (UserMessage("2x3, then 4x5?"), step_one.message, result)
-
-
-def test_after_closing_an_abandoned_turn_the_agent_takes_new_turns(tmp_path: Path) -> None:
-    path = tmp_path / "session.jsonl"
-    write_log(path, [SESSION, TurnStarted(UserMessage("lost")), ModelCallStarted(step=1)])
-
-    restored, model = agent_on(path, reply("hi"))
-    result = restored.send("hello")
-    restored.log.close()
-
-    assert result.text == "hi"
-    assert model.requests[0].messages == (UserMessage("hello"),)
-    with EventLog.open(path) as log:
-        assert isinstance(log.events[3], TurnFailed)
-        assert log.events[-1] == TurnFinished(stop_reason="end_turn", text="hi")
 
 
 # --- logs that can't be continued --------------------------------------------------
