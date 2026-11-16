@@ -2,9 +2,12 @@
 
 Usage:
     export GROQ_API_KEY=...
-    uv run python examples/chat.py          # optional: GROQ_MODEL=...
+    uv run python examples/chat.py                          # forgotten on exit
+    uv run python examples/chat.py --session chat.jsonl     # saved; rerun to continue
+    (optional: GROQ_MODEL=...; a session may switch models, not prompt or tools)
 """
 
+import argparse
 import os
 import sys
 from collections.abc import Sequence
@@ -12,19 +15,22 @@ from collections.abc import Sequence
 from demo_tools import TOOLS
 
 from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.event_log import EventLog, LogLockedError
 from agentruntimelab.events import (
     Event,
     LoggedEvent,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
-from agentruntimelab.messages import AssistantMessage, ToolResultMessage
+from agentruntimelab.messages import AssistantMessage, ToolResultMessage, UserMessage
 from agentruntimelab.model import ModelError
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -53,6 +59,8 @@ def short(text: str, limit: int = 60) -> str:
 def describe(event: Event) -> str:
     """One line per event, for humans. The event itself stays structured data."""
     match event:
+        case SessionStarted(tool_names=tools, max_steps=max_steps):
+            return f"session started: tools {', '.join(tools) or '(none)'}, max_steps {max_steps}"
         case TurnStarted(message=message):
             return f"turn started: {short(message.content)!r}"
         case ModelCallStarted(step=step):
@@ -76,6 +84,8 @@ def describe(event: Event) -> str:
             return f"turn finished: {stop_reason}"
         case TurnFailed(error_type=error_type, message=message):
             return f"turn FAILED: {error_type}: {short(message)}"
+        case TurnResumed():
+            return "turn resumed by a new process"
         case _:
             return repr(event)
 
@@ -92,17 +102,46 @@ def print_trace(entries: Sequence[LoggedEvent]) -> None:
         print(f"  #{entry.seq:<3} {elapsed:+7.3f}s  {describe(entry.event)}")
 
 
+def open_log(session: str | None) -> EventLog:
+    """An in-memory log, or the session file (exits with a message if it can't be used)."""
+    if session is None:
+        return EventLog()
+    try:
+        return EventLog.open(session)
+    except (LogLockedError, ValueError) as exc:
+        sys.exit(f"Can't open the session: {exc}")
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Chat with an agent backed by Groq.")
+    parser.add_argument("--session", help="JSON-lines file to save the chat in and resume from")
+    args = parser.parse_args()
+
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
-    agent = Agent(
-        GroqProvider(api_key=api_key, model=model), system_prompt=SYSTEM_PROMPT, tools=TOOLS
-    )
+
+    with open_log(args.session) as log:
+        try:
+            agent = Agent(
+                GroqProvider(api_key=api_key, model=model),
+                system_prompt=SYSTEM_PROMPT,
+                tools=TOOLS,
+                log=log,
+            )
+        except ValueError as exc:
+            sys.exit(f"Can't continue this session: {exc}")
+        chat(agent, model, args.session)
+
+
+def chat(agent: Agent, model: str, session: str | None) -> None:
     print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
+    if session is not None and (agent.history or agent.unfinished_turn):
+        print(f"Restored {session}: {len(agent.history)} messages in history.")
     print("/trace shows everything that happened. Ctrl-D or /quit to exit.\n")
-    print("Ctrl-D or /quit to exit.\n")
+    if agent.unfinished_turn is not None:
+        offer_resume(agent, agent.unfinished_turn)
 
     while True:
         try:
@@ -124,6 +163,7 @@ def main() -> None:
         except ModelError as exc:
             print(f"Error: {exc}")
             continue
+        report(agent, result)
 
         print_turn(result)
         total = agent.total_usage
@@ -132,6 +172,36 @@ def main() -> None:
             f"total: in={total.input_tokens} out={total.output_tokens} | "
             f"history: {len(agent.history)} messages]\n"
         )
+
+
+def offer_resume(agent: Agent, turn: UserMessage) -> None:
+    """A turn the last process didn't finish: continue it, or leave it for send() to abandon."""
+    question = f"Your last message was cut off: {short(turn.content)!r}. Resume it? [y/N] "
+    try:
+        wants = input(question).strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        wants = False
+        print()
+    if not wants:
+        print("Left as it is: your next message abandons it.\n")
+        return
+    try:
+        result = agent.resume()
+    except ModelError as exc:
+        print(f"Error: {exc}")
+        return
+    report(agent, result)
+
+
+def report(agent: Agent, result: TurnResult) -> None:
+    """The turn's trajectory and answer, then its token usage."""
+    print_turn(result)
+    total = agent.total_usage
+    print(
+        f"  [turn: in={result.usage.input_tokens} out={result.usage.output_tokens} | "
+        f"total: in={total.input_tokens} out={total.output_tokens} | "
+        f"history: {len(agent.history)} messages]\n"
+    )
 
 
 if __name__ == "__main__":

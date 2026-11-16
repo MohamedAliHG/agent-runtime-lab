@@ -37,6 +37,7 @@ TOOLS = [
             },
         ),
         function=get_current_time,
+        idempotent=True,
     ),
     Tool(
         spec=ToolSpec(
@@ -49,5 +50,6 @@ TOOLS = [
             },
         ),
         function=multiply,
+        idempotent=True,
     ),
 ]

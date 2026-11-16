@@ -6,20 +6,24 @@ sequence number and a timestamp from an injectable clock.
 """
 
 import dataclasses
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
-    EventLog,
+    Event,
     LoggedEvent,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
+    SessionStarted,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
@@ -34,7 +38,9 @@ from agentruntimelab.messages import (
 T0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
 
 
-def fake_clock(start: datetime = T0, tick: timedelta = timedelta(seconds=1)):
+def fake_clock(
+    start: datetime = T0, tick: timedelta = timedelta(seconds=1)
+) -> Callable[[], datetime]:
     """A deterministic clock: each call returns the previous time plus one tick."""
     times = iter(start + i * tick for i in range(1_000_000))
     return lambda: next(times)
@@ -42,8 +48,10 @@ def fake_clock(start: datetime = T0, tick: timedelta = timedelta(seconds=1)):
 
 HEY = ModelResponse(AssistantMessage("hey"), Usage(3, 1), "end_turn")
 
-ALL_EVENTS = [
+ALL_EVENTS: list[Event] = [
+    SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=10),
     TurnStarted(UserMessage("hi")),
+    TurnResumed(),
     ModelCallStarted(step=1),
     ModelCallFinished(step=1, response=HEY),
     ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503),
@@ -121,7 +129,8 @@ def test_entries_and_events_are_snapshots_callers_cannot_mutate() -> None:
 
 @pytest.mark.parametrize("event", ALL_EVENTS)
 def test_events_are_immutable(event: object) -> None:
-    field_name = dataclasses.fields(event)[0].name  # type: ignore[arg-type]
+    fields = dataclasses.fields(event)  # type: ignore[arg-type]
+    field_name = fields[0].name if fields else "added_later"  # TurnResumed has no fields
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(event, field_name, "changed")
 

@@ -43,7 +43,8 @@ def test_user_messages_cannot_carry_tool_calls() -> None:
 
 
 def test_kinds_are_distinct_even_with_equal_text() -> None:
-    assert UserMessage("same") != AssistantMessage("same")
+    user: object = UserMessage("same")  # widen: mypy knows these types never compare equal
+    assert user != AssistantMessage("same")
 
 
 @pytest.mark.parametrize(

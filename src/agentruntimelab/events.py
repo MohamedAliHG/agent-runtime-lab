@@ -1,8 +1,7 @@
 """Events: immutable facts about what happened during a run, kept in an append-only log"""
 
-from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from agentruntimelab.messages import (
     ModelResponse,
@@ -11,6 +10,15 @@ from agentruntimelab.messages import (
     TurnStopReason,
     UserMessage,
 )
+
+
+@dataclass(frozen=True)
+class SessionStarted:
+    """The configuration the session runs under. Always the first event of a log"""
+
+    system_prompt: str | None
+    tool_names: tuple[str, ...]
+    max_steps: int
 
 
 @dataclass(frozen=True)
@@ -48,6 +56,11 @@ class ToolCallFinished:
 
 
 @dataclass(frozen=True)
+class TurnResumed:
+    """A new process took over the open turn: whatever follows, it did"""
+
+
+@dataclass(frozen=True)
 class TurnFinished:
     stop_reason: TurnStopReason
     text: str
@@ -60,7 +73,8 @@ class TurnFailed:
 
 
 Event = (
-    TurnStarted
+    SessionStarted
+    | TurnStarted
     | ModelCallStarted
     | ModelCallFinished
     | ModelCallFailed
@@ -68,13 +82,8 @@ Event = (
     | ToolCallFinished
     | TurnFinished
     | TurnFailed
+    | TurnResumed
 )
-
-Clock = Callable[[], datetime]
-
-
-def utc_now() -> datetime:
-    return datetime.now(UTC)
 
 
 @dataclass(frozen=True)
@@ -84,24 +93,3 @@ class LoggedEvent:
     seq: int
     timestamp: datetime
     event: Event
-
-
-class EventLog:
-    """An append-only, in-memory record of events, in the order they happened"""
-
-    def __init__(self, clock: Clock = utc_now) -> None:
-        self._clock = clock
-        self._entries: list[LoggedEvent] = []
-
-    def append(self, event: Event) -> LoggedEvent:
-        entry = LoggedEvent(len(self._entries) + 1, timestamp=self._clock(), event=event)
-        self._entries.append(entry)
-        return entry
-
-    @property
-    def entries(self) -> tuple[LoggedEvent, ...]:
-        return tuple(self._entries)
-
-    @property
-    def events(self) -> tuple[Event, ...]:
-        return tuple(entry.event for entry in self._entries)

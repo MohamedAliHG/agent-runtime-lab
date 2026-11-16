@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from agentruntimelab.messages import AssistantMessage, Usage, UserMessage
+from agentruntimelab.messages import AssistantMessage, Message, Usage, UserMessage
 from agentruntimelab.model import ModelError, ModelProvider
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -90,7 +90,7 @@ def test_request_body_prepends_system_prompt_and_preserves_order() -> None:
         seen.append(json.loads(request.content))
         return httpx.Response(200, json=groq_body())
 
-    history = [
+    history: list[Message] = [
         UserMessage("Hi, I'm Ali"),
         AssistantMessage("Hello Ali"),
         UserMessage("Name?"),

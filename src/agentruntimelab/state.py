@@ -1,0 +1,118 @@
+"""Agent state: everything the agent knows, derived only from its events.
+
+state = fold(events). The agent applies each event as it records it (live) and
+folds a stored log to rebuild itself (restore): one function, so the two agree.
+"""
+
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+
+from agentruntimelab.events import (
+    Event,
+    ModelCallFailed,
+    ModelCallFinished,
+    ModelCallStarted,
+    SessionStarted,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnFailed,
+    TurnFinished,
+    TurnStarted,
+)
+from agentruntimelab.messages import Message, ModelResponse, ToolCall, Usage, UserMessage
+
+
+@dataclass(frozen=True)
+class AgentState:
+    """What the agent knows at one point in its log."""
+
+    config: SessionStarted | None = None
+    history: tuple[Message, ...] = ()  # committed: what every later model call sees
+    pending: tuple[Message, ...] = ()  # the open step's messages, not committed yet
+    usage: Usage = Usage()
+    # The open turn: everything the loop needs to continue it, so that a new
+    # process can pick it up after a crash. All reset when the turn ends.
+    turn: UserMessage | None = None  # the message that started it
+    turn_start: int = 0  # where its messages begin in history
+    turn_usage: Usage = Usage()
+    step: int = 0  # model calls finished in this turn; the next one is step + 1
+    answer: ModelResponse | None = None  # the final response (no tool calls), once given
+    calls_left: tuple[ToolCall, ...] = ()  # requested by the open step, without a result yet
+    running: ToolCall | None = None  # started, not finished: unknown outcome after a crash
+
+    @property
+    def in_turn(self) -> bool:
+        return self.turn is not None
+
+
+def apply(state: AgentState, event: Event) -> AgentState:
+    """The state after event. Raises ValueError if event can't happen in state."""
+    _check(state, event)
+    match event:
+        case SessionStarted():
+            return replace(state, config=event)
+        case TurnStarted(message=message):
+            return replace(state, turn=message, turn_start=len(state.history), pending=(message,))
+        case ModelCallFinished(step=step, response=response):
+            state = replace(
+                state,
+                step=step,
+                usage=state.usage + response.usage,
+                turn_usage=state.turn_usage + response.usage,
+            )
+            reply = response.message
+            if not reply.tool_calls:
+                history = state.history + state.pending + (reply,)
+                return replace(state, history=history, pending=(), answer=response)
+            return replace(state, pending=state.pending + (reply,), calls_left=reply.tool_calls)
+        case ToolCallStarted(call=call):
+            return replace(state, running=call)
+        case ToolCallFinished(result=result):
+            pending = state.pending + (result,)
+            calls_left = state.calls_left[1:]
+            if not calls_left:
+                history = state.history + pending
+                return replace(state, history=history, pending=(), calls_left=(), running=None)
+            return replace(state, pending=pending, calls_left=calls_left, running=None)
+        case TurnFinished() | TurnFailed():
+            return AgentState(config=state.config, history=state.history, usage=state.usage)
+    # TurnResumed, ModelCallStarted, ModelCallFailed: facts for the record. Until a
+    # model call finishes, it's as if it never happened: it produced nothing.
+    return state
+
+
+def fold(events: Iterable[Event]) -> AgentState:
+    """The state after all events, starting from an empty agent."""
+    state = AgentState()
+    for event in events:
+        state = apply(state, event)
+    return state
+
+
+def _check(state: AgentState, event: Event) -> None:
+    name = type(event).__name__
+    if state.config is None:
+        if not isinstance(event, SessionStarted):
+            raise ValueError(f"a log must start with SessionStarted, not {name}")
+    elif isinstance(event, SessionStarted):
+        raise ValueError("SessionStarted can only be the first event")
+    elif isinstance(event, TurnStarted):
+        if state.in_turn:
+            raise ValueError("TurnStarted while another turn is open")
+    elif not state.in_turn:
+        raise ValueError(f"{name} outside a turn")
+    elif isinstance(event, ModelCallStarted | ModelCallFinished | ModelCallFailed):
+        if state.calls_left:
+            raise ValueError(f"{name} while tool calls are still to run")
+        if state.answer is not None:
+            raise ValueError(f"{name} after the turn's answer")
+        if event.step != state.step + 1:
+            raise ValueError(f"{name} for step {event.step}, but the next step is {state.step + 1}")
+    elif isinstance(event, ToolCallStarted) and (
+        state.running is not None or state.calls_left[:1] != (event.call,)
+    ):
+        raise ValueError(f"ToolCallStarted for {event.call.id!r}, not the next call to run")
+    elif isinstance(event, ToolCallFinished) and (
+        state.running is None or event.result.call_id != state.running.id
+    ):
+        raise ValueError(f"ToolCallFinished for {event.result.call_id!r}, which isn't running")

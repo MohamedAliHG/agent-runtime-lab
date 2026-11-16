@@ -15,6 +15,7 @@ import pytest
 from agentruntimelab.agent import Agent
 from agentruntimelab.messages import (
     AssistantMessage,
+    Message,
     ToolCall,
     ToolResultMessage,
     Usage,
@@ -114,7 +115,7 @@ def test_no_tools_key_when_no_tools_are_offered() -> None:
 def test_assistant_tool_calls_are_sent_back_with_arguments_as_a_json_string() -> None:
     transport = RecordingTransport(text_body("ok"))
     call = ToolCall(id="call_1", name="multiply", arguments={"a": 2, "b": 3})
-    history = [UserMessage("2x3?"), AssistantMessage(tool_calls=(call,))]
+    history: list[Message] = [UserMessage("2x3?"), AssistantMessage(tool_calls=(call,))]
 
     make_provider(transport).complete(None, history, [MULTIPLY_SPEC])
 
@@ -132,7 +133,7 @@ def test_assistant_tool_calls_are_sent_back_with_arguments_as_a_json_string() ->
 def test_tool_results_are_sent_as_tool_role_messages() -> None:
     transport = RecordingTransport(text_body("ok"))
     call = ToolCall(id="call_1", name="multiply", arguments={"a": 2, "b": 3})
-    history = [
+    history: list[Message] = [
         UserMessage("2x3?"),
         AssistantMessage(tool_calls=(call,)),
         ToolResultMessage(call_id="call_1", name="multiply", content="6"),
@@ -152,7 +153,7 @@ def test_error_results_are_marked_in_the_content() -> None:
     """The wire format has no is_error field, so the adapter must encode it."""
     transport = RecordingTransport(text_body("ok"))
     call = ToolCall(id="call_1", name="read_file", arguments={"path": "x"})
-    history = [
+    history: list[Message] = [
         UserMessage("read x"),
         AssistantMessage(tool_calls=(call,)),
         ToolResultMessage(
