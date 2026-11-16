@@ -23,6 +23,7 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
@@ -50,6 +51,7 @@ HEY = ModelResponse(AssistantMessage("hey"), Usage(3, 1), "end_turn")
 ALL_EVENTS: list[Event] = [
     SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=10),
     TurnStarted(UserMessage("hi")),
+    TurnResumed(),
     ModelCallStarted(step=1),
     ModelCallFinished(step=1, response=HEY),
     ModelCallFailed(step=1, error_type="ModelError", message="down", status_code=503),
@@ -127,7 +129,8 @@ def test_entries_and_events_are_snapshots_callers_cannot_mutate() -> None:
 
 @pytest.mark.parametrize("event", ALL_EVENTS)
 def test_events_are_immutable(event: object) -> None:
-    field_name = dataclasses.fields(event)[0].name  # type: ignore[arg-type]
+    fields = dataclasses.fields(event)  # type: ignore[arg-type]
+    field_name = fields[0].name if fields else "added_later"  # TurnResumed has no fields
     with pytest.raises(dataclasses.FrozenInstanceError):
         setattr(event, field_name, "changed")
 

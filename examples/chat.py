@@ -27,6 +27,7 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import AssistantMessage, ToolResultMessage
@@ -83,6 +84,8 @@ def describe(event: Event) -> str:
             return f"turn finished: {stop_reason}"
         case TurnFailed(error_type=error_type, message=message):
             return f"turn FAILED: {error_type}: {short(message)}"
+        case TurnResumed():
+            return "turn resumed by a new process"
         case _:
             return repr(event)
 

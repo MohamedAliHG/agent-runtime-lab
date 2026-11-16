@@ -56,6 +56,11 @@ class ToolCallFinished:
 
 
 @dataclass(frozen=True)
+class TurnResumed:
+    """A new process took over the open turn: whatever follows, it did"""
+
+
+@dataclass(frozen=True)
 class TurnFinished:
     stop_reason: TurnStopReason
     text: str
@@ -77,6 +82,7 @@ Event = (
     | ToolCallFinished
     | TurnFinished
     | TurnFailed
+    | TurnResumed
 )
 
 

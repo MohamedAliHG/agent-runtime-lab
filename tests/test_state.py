@@ -11,10 +11,15 @@ History follows the per-step commit rule from M2: a step's messages enter
 history only once the step is complete — the reply has no tool calls, or the
 last of its tool results has arrived. A turn that ends early drops its open step.
 
-Inside a turn, the state also says where the turn is (its "program counter"),
-so that a turn cut off by a crash can be continued: the last step started, the
-tool calls still to run, and the one running (if the process died there, its
+Inside a turn, the state holds everything the loop needs to continue it, so a
+turn cut off by a crash can be continued by a new process that has none of the
+old one's local variables: the turn's message, where it starts in history, its
+usage, the model calls finished (its "program counter"), the answer once given,
+the tool calls still to run, and the one running (if the process died there, its
 outcome is unknown). Tool calls run one at a time, in the order requested.
+
+A model call that started but never finished produced nothing, so the state is
+as if it never started: continuing means calling the model for that same step.
 """
 
 import pytest
@@ -29,6 +34,7 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
@@ -70,7 +76,11 @@ def test_the_initial_state_is_empty() -> None:
     assert state.history == ()
     assert state.usage == Usage()
     assert not state.in_turn
+    assert state.turn is None
+    assert state.turn_start == 0
+    assert state.turn_usage == Usage()
     assert state.step == 0
+    assert state.answer is None
     assert state.calls_left == ()
     assert state.running is None
 
@@ -184,13 +194,14 @@ def test_usage_counts_every_finished_model_call_even_in_failed_turns() -> None:
 # --- where a turn is: what continuing it needs to know ------------------------------
 
 ASKED: list[Event] = [SESSION, TurnStarted(HELLO), ModelCallStarted(1), finished(1, ASK_BOTH)]
+RAN_C2: list[Event] = [ToolCallStarted(C2), ToolCallFinished(R2)]
 
 
 @pytest.mark.parametrize(
     ("events", "step", "calls_left", "running"),
     [
         ([SESSION, TurnStarted(HELLO)], 0, (), None),  # the model not called yet
-        ([SESSION, TurnStarted(HELLO), ModelCallStarted(1)], 1, (), None),  # waiting for it
+        ([SESSION, TurnStarted(HELLO), ModelCallStarted(1)], 0, (), None),  # nothing back yet
         (ASKED, 1, (C1, C2), None),  # tools requested, none started
         ([*ASKED, ToolCallStarted(C1)], 1, (C1, C2), C1),  # c1 running: outcome unknown
         ([*ASKED, ToolCallStarted(C1), ToolCallFinished(R1)], 1, (C2,), None),  # c2 next
@@ -203,10 +214,10 @@ ASKED: list[Event] = [SESSION, TurnStarted(HELLO), ModelCallStarted(1), finished
         (
             [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1)]
             + [ToolCallStarted(C2), ToolCallFinished(R2), ModelCallStarted(2)],
-            2,
+            1,
             (),
             None,
-        ),  # step 1 complete, waiting for the model again
+        ),  # step 1 complete, waiting for the model again: step 2 hasn't produced anything
     ],
     ids=[
         "turn-started",
@@ -229,11 +240,101 @@ def test_the_state_says_where_the_turn_is(
     assert state.running == running
 
 
-def test_between_turns_only_config_history_and_usage_survive() -> None:
-    """A turn's position means nothing once the turn is over, however it ended."""
-    state = fold([*ASKED, ToolCallStarted(C1), TurnFailed(error_type="Abandoned", message="")])
+def test_the_open_turn_knows_its_message_where_it_starts_and_its_own_usage() -> None:
+    """What the loop kept in local variables (turn_start, turn_usage) must be state:
+    a new process continuing the turn has no locals."""
+    again = UserMessage("again")
+    state = fold(
+        [
+            SESSION,
+            TurnStarted(HELLO),
+            ModelCallStarted(1),
+            finished(1, HI, Usage(5, 5)),
+            TurnFinished(stop_reason="end_turn", text="hi"),
+            TurnStarted(again),
+            ModelCallStarted(1),
+            finished(1, ASK_BOTH, Usage(2, 3)),
+        ]
+    )
 
-    assert state == AgentState(config=SESSION, history=(), usage=ONE_EACH)
+    assert state.turn == again
+    assert state.turn_start == 2  # after (HELLO, HI)
+    assert state.turn_usage == Usage(2, 3)  # this turn only
+    assert state.usage == Usage(7, 8)  # the whole session
+
+
+def test_a_reply_without_tool_calls_is_the_turn_answer() -> None:
+    response = ModelResponse(HI, ONE_EACH, "end_turn")
+    state = fold(
+        [
+            SESSION,
+            TurnStarted(HELLO),
+            ModelCallStarted(1),
+            finished(1, AssistantMessage(tool_calls=(C1,))),
+            ToolCallStarted(C1),
+            ToolCallFinished(R1),
+            ModelCallStarted(2),
+            ModelCallFinished(step=2, response=response),
+        ]
+    )
+
+    assert state.answer == response
+    assert state.step == 2
+    assert state.in_turn  # answered, but not finished until TurnFinished is recorded
+
+
+def test_a_tool_request_is_not_an_answer() -> None:
+    assert fold(ASKED).answer is None
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [SESSION, TurnStarted(HELLO)],
+        [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1), *RAN_C2],
+    ],
+    ids=["first-step", "after-a-tool-step"],
+)
+def test_a_model_call_that_never_finished_is_as_if_it_never_started(
+    events: list[Event],
+) -> None:
+    """It produced nothing, so continuing means calling the model for the same step."""
+    step = fold(events).step + 1
+    failed = ModelCallFailed(step=step, error_type="ModelError", message="down")
+
+    assert fold([*events, ModelCallStarted(step)]) == fold(events)
+    assert fold([*events, ModelCallStarted(step), failed]) == fold(events)
+
+
+def test_a_resumed_turn_continues_with_the_same_state() -> None:
+    """TurnResumed marks where a new process took over; it changes nothing."""
+    before = fold([*ASKED, ToolCallStarted(C1)])
+
+    assert apply(before, TurnResumed()) == before
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        [ToolCallStarted(C1), TurnFailed(error_type="Abandoned", message="")],
+        [
+            ToolCallStarted(C1),
+            ToolCallFinished(R1),
+            ToolCallStarted(C2),
+            ToolCallFinished(R2),
+            ModelCallStarted(2),
+            finished(2, HI),
+            TurnFinished(stop_reason="end_turn", text="hi"),
+        ],
+    ],
+    ids=["failed-mid-tool", "finished-with-an-answer"],
+)
+def test_between_turns_only_config_history_and_usage_survive(ending: list[Event]) -> None:
+    """A turn's position means nothing once the turn is over, however it ended."""
+    state = fold([*ASKED, *ending])
+
+    assert state == AgentState(config=SESSION, history=state.history, usage=state.usage)
+    assert not state.in_turn
 
 
 def test_a_failed_model_call_changes_nothing() -> None:
@@ -275,6 +376,21 @@ TURN = TurnStarted(HELLO)
         [*ASKED, ToolCallStarted(C1), ToolCallFinished(R2)],
         [*ASKED, ToolCallStarted(C1), ToolCallFinished(R1), ToolCallFinished(R1)],
         [*ASKED, ModelCallStarted(2)],
+        [*ASKED, finished(2, HI)],
+        [SESSION, TurnResumed()],
+        [SESSION, TURN, ModelCallStarted(2)],
+        [SESSION, TURN, ModelCallStarted(1), finished(2, HI)],
+        [SESSION, TURN, ModelCallFailed(step=3, error_type="ModelError", message="")],
+        [SESSION, TURN, ModelCallStarted(1), finished(1, HI), ModelCallStarted(2)],
+        [
+            SESSION,
+            TURN,
+            ModelCallStarted(1),
+            finished(1, AssistantMessage(tool_calls=(C1,))),
+            ToolCallStarted(C1),
+            ToolCallFinished(R1),
+            ModelCallStarted(1),
+        ],
     ],
     ids=[
         "turn-before-session",
@@ -291,6 +407,13 @@ TURN = TurnStarted(HELLO)
         "result-for-another-call",
         "same-result-twice",
         "model-call-with-tools-unfinished",
+        "model-reply-with-tools-unfinished",
+        "resumed-outside-a-turn",
+        "model-call-skips-a-step",
+        "reply-for-another-step",
+        "failure-for-another-step",
+        "model-call-after-the-answer",
+        "model-call-repeats-a-finished-step",
     ],
 )
 def test_impossible_sequences_are_refused(events: list[Event]) -> None:

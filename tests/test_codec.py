@@ -25,6 +25,7 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
@@ -43,6 +44,7 @@ EVERY_KIND: list[Event] = [
     SessionStarted(system_prompt="Be brief.", tool_names=("multiply", "read"), max_steps=10),
     SessionStarted(system_prompt=None, tool_names=(), max_steps=1),
     TurnStarted(UserMessage("What's 2 × 3.5?\nThanks")),
+    TurnResumed(),
     ModelCallStarted(step=1),
     ModelCallFinished(
         step=1,
@@ -175,6 +177,11 @@ GOLDEN_V1 = [
         '"tool_names": ["multiply"], "max_steps": 10}}',
         SessionStarted(system_prompt="Be brief.", tool_names=("multiply",), max_steps=10),
     ),
+    (
+        '{"v": 1, "seq": 1, "timestamp": "2026-11-14T09:30:15.123456+00:00", '
+        '"type": "TurnResumed", "data": {}}',
+        TurnResumed(),
+    ),
 ]
 
 
@@ -204,6 +211,7 @@ SESSION = encode_entry(entry(SessionStarted(system_prompt=None, tool_names=("a",
         GOOD.replace("2026-11-14T09:30:15.123456+00:00", "yesterday"),  # bad timestamp
         SESSION.replace('"max_steps": 2', '"max_steps": 2, "model": "x"'),  # unexpected field
         SESSION.replace('"tool_names": ["a"], ', ""),  # missing field
+        encode_entry(entry(TurnResumed())).replace("{}", '{"by": "pid 42"}'),  # unexpected field
     ],
     ids=[
         "empty",
@@ -218,6 +226,7 @@ SESSION = encode_entry(entry(SessionStarted(system_prompt=None, tool_names=("a",
         "bad-timestamp",
         "session-extra-field",
         "session-missing-field",
+        "resumed-extra-field",
     ],
 )
 def test_malformed_lines_raise_value_error(line: str) -> None:

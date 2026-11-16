@@ -21,6 +21,7 @@ from agentruntimelab.events import (
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
+    TurnResumed,
     TurnStarted,
 )
 from agentruntimelab.messages import (
@@ -82,6 +83,8 @@ def _decode_event(kind: str, data: dict[str, Any]) -> Event:
             return TurnFinished(**data)
         case "TurnFailed":
             return TurnFailed(**data)
+        case "TurnResumed":
+            return TurnResumed(**data)
     raise ValueError(f"unknown event type {kind!r}")
 
 
