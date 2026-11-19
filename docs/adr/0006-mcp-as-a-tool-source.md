@@ -79,7 +79,7 @@ server is a source of `Tool`s, like `examples/tools.py`.
 - stdio covers local servers, the common case, and needs no networking,
   sessions or auth. HTTP adds those problems without teaching more about tools.
 - The protocol logic (`request`, `_handshake`, `_answer`) is separate from the
-  I/O (`_send`, `_read_line`). Going async (M9) changes only the I/O: a single
+  I/O (`_send`, `_read_line`). Going async (M10) changes only the I/O: a single
   reader routes responses to waiters by id.
 - Producing ordinary `Tool`s means the agent, the event log, resume and replay
   work with MCP tools without any change. Tests prove it: a server crash in the
@@ -129,7 +129,7 @@ server is a source of `Tool`s, like `examples/tools.py`.
 
 - Remote servers are needed → Streamable HTTP (sessions, SSE, OAuth), likely
   through the SDK once the protocol is understood.
-- Async arrives (M9) → one reader per connection routing responses by id;
+- Async arrives (M10) → one reader per connection routing responses by id;
   concurrent tool calls; cancellation with `notifications/cancelled`.
 - Several servers in one agent → namespace tool names (Claude Code uses
   `mcp__<server>__<tool>`), one `McpServer` per server.
@@ -137,7 +137,7 @@ server is a source of `Tool`s, like `examples/tools.py`.
   `McpNoReplyError`, with a crash-loop limit.
 - Server output is needed for debugging → capture stderr to a file, without
   letting a full pipe block the server.
-- Untrusted servers are used → run them in a sandbox or container, pin
+- Untrusted servers are used (M7) → run them in a sandbox or container, pin
   versions, show descriptions to the user on first use, validate arguments
   against `inputSchema` (the floating M2 item).
 - Results with images or structured data matter → map content blocks to
