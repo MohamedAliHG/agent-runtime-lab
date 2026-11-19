@@ -4,13 +4,17 @@ Usage:
     export GROQ_API_KEY=...
     uv run python examples/chat.py                          # forgotten on exit
     uv run python examples/chat.py --session chat.jsonl     # saved; rerun to continue
+    uv run python examples/chat.py --mcp "uvx mcp-server-time"   # + an MCP server's tools
+
     (optional: GROQ_MODEL=...; a session may switch models, not prompt or tools)
 """
 
 import argparse
 import os
+import shlex
 import sys
 from collections.abc import Sequence
+from contextlib import ExitStack
 
 from demo_tools import TOOLS
 
@@ -30,9 +34,11 @@ from agentruntimelab.events import (
     TurnResumed,
     TurnStarted,
 )
+from agentruntimelab.mcp import McpError, McpServer
 from agentruntimelab.messages import AssistantMessage, ToolResultMessage, UserMessage
 from agentruntimelab.model import ModelError
 from agentruntimelab.providers.groq import GroqProvider
+from agentruntimelab.tools import Tool
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 SYSTEM_PROMPT = "You are a concise, helpful assistant. Use your tools when they help."
@@ -112,9 +118,39 @@ def open_log(session: str | None) -> EventLog:
         sys.exit(f"Can't open the session: {exc}")
 
 
+def start_mcp(command: str) -> McpServer:
+    """Start the MCP server (exits with a message if it can't be started)."""
+    try:
+        return McpServer.start(shlex.split(command), timeout=60)
+    except McpError as exc:
+        sys.exit(f"Can't start the MCP server: {exc}")
+
+
+def with_mcp_tools(demo: list[Tool], server: McpServer, trust_hints: bool) -> list[Tool]:
+    """The server's tools, plus the demo tools whose names the server doesn't use."""
+    try:
+        served = server.tools(trust_hints=trust_hints)
+    except McpError as exc:
+        sys.exit(f"Can't list the MCP server's tools: {exc}")
+    server_name = server.info.get("name", "the MCP server")
+    taken = {tool.spec.name for tool in served}
+    for tool in demo:
+        if tool.spec.name in taken:
+            print(f"Using {tool.spec.name} from {server_name}, not the demo tool.")
+    return [tool for tool in demo if tool.spec.name not in taken] + served
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chat with an agent backed by Groq.")
     parser.add_argument("--session", help="JSON-lines file to save the chat in and resume from")
+    parser.add_argument(
+        "--mcp", metavar="COMMAND", help='an MCP server, e.g. "uvx mcp-server-time"'
+    )
+    parser.add_argument(
+        "--trust-mcp-hints",
+        action="store_true",
+        help="let the server's hints mark its tools as safe to re-run after a crash",
+    )
     args = parser.parse_args()
 
     api_key = os.environ.get("GROQ_API_KEY")
@@ -122,21 +158,26 @@ def main() -> None:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
 
-    with open_log(args.session) as log:
+    with ExitStack() as stack: # closes whatever was opened, in reverse order, on any exit
+        log = stack.enter_context(open_log(args.session))
+        tools = list(TOOLS)
+        if args.mcp:
+            server = stack.enter_context(start_mcp(args.mcp))
+            tools = with_mcp_tools(tools, server, args.trust_mcp_hints)
         try:
             agent = Agent(
                 GroqProvider(api_key=api_key, model=model),
                 system_prompt=SYSTEM_PROMPT,
-                tools=TOOLS,
+                tools=tools,
                 log=log,
             )
         except ValueError as exc:
             sys.exit(f"Can't continue this session: {exc}")
-        chat(agent, model, args.session)
+        chat(agent, model, args.session, tools)
 
 
-def chat(agent: Agent, model: str, session: str | None) -> None:
-    print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in TOOLS)}.")
+def chat(agent: Agent, model: str, session: str | None, tools: list[Tool]) -> None:
+    print(f"Chatting with {model}. Tools: {', '.join(t.spec.name for t in tools)}.")
     if session is not None and (agent.history or agent.unfinished_turn):
         print(f"Restored {session}: {len(agent.history)} messages in history.")
     print("/trace shows everything that happened. Ctrl-D or /quit to exit.\n")
@@ -164,14 +205,6 @@ def chat(agent: Agent, model: str, session: str | None) -> None:
             print(f"Error: {exc}")
             continue
         report(agent, result)
-
-        print_turn(result)
-        total = agent.total_usage
-        print(
-            f"  [turn: in={result.usage.input_tokens} out={result.usage.output_tokens} | "
-            f"total: in={total.input_tokens} out={total.output_tokens} | "
-            f"history: {len(agent.history)} messages]\n"
-        )
 
 
 def offer_resume(agent: Agent, turn: UserMessage) -> None:
