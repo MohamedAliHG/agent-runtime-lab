@@ -14,6 +14,8 @@ from collections.abc import Sequence
 from types import TracebackType
 from typing import IO, Any, Self
 
+from agentruntimelab.tools import Tool, ToolSpec
+
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 CLOSE_GRACE = 2.0
@@ -27,8 +29,17 @@ class McpError(Exception):
         self.code = code
 
 
+class McpNoReplyError(McpError):
+    """A request was sent but no usable reply came back (timeout, the server exited,
+    or it sent garbage). The server may or may not have acted on it."""
+
+
+class McpToolError(Exception):
+    """The tool ran and reported a failure (isError): an observation for the model."""
+
+
 class McpServer:
-    """A running MCP server prpcess and the JSON-RPC connection to it."""
+    """A running MCP server process and the JSON-RPC connection to it."""
 
     def __init__(self, process: subprocess.Popen[bytes], timeout: float) -> None:
         assert process.stdin is not None and process.stdout is not None
@@ -86,6 +97,36 @@ class McpServer:
                 raise McpError(f"invalid response from the server: {message!r}")
             return result
 
+    def tools(self, trust_hints: bool = False) -> list[Tool]:
+        """The server's tools, as Tools whose functions call the server.
+
+        The server's hints (readOnlyHint, idempotentHint) decide Tool.idempotent only
+        if trust_hints: a wrong hint would let a side effect run twice after a crash.
+        """
+        tools: list[Tool] = []
+        cursor = None
+        while True:
+            page = self.request("tools/list", {"cursor": cursor} if cursor else None)
+            tools += [self._tool(raw, trust_hints) for raw in page["tools"]]
+            cursor = page.get("nextCursor")
+            if not cursor:
+                return tools
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
+        """Run one tool on the server and return its text.
+
+        Raises McpToolError if the tool failed, McpNoReplyError if the outcome is
+        unknown, and McpError if the server refused the call or isn't running.
+        """
+        try:
+            result = self.request("tools/call", {"name": name, "arguments": arguments})
+        except McpNoReplyError as exc:
+            raise McpNoReplyError(f"{exc}; the call may or may not have taken effect") from exc
+        content = _text(result.get("content", []))
+        if result.get("isError"):
+            raise McpToolError(content)
+        return content
+
     def close(self) -> None:
         """Close the server's input so it exits; kill it if it doesn't in time."""
         self._closed = True
@@ -110,6 +151,21 @@ class McpServer:
         traceback: TracebackType | None,
     ) -> None:
         self.close()
+
+    def _tool(self, raw: dict[str, Any], trust_hints: bool) -> Tool:
+        name = raw["name"]
+        spec = ToolSpec(
+            name=name,
+            description=raw.get("description", ""),
+            parameters=raw.get("inputSchema", {}),
+        )
+        hints = raw.get("annotations") or {}
+        safe_to_repeat = bool(hints.get("readOnlyHint") or hints.get("idempotentHint"))
+
+        def call(**arguments: Any) -> str:
+            return self.call_tool(name, arguments)
+
+        return Tool(spec, call, idempotent=trust_hints and safe_to_repeat)
 
     def _handshake(self) -> None:
         params = {
@@ -138,9 +194,9 @@ class McpServer:
         try:
             message = json.loads(line)
         except ValueError as exc:
-            raise McpError(f"invalid message from the server: {line[:200]!r}") from exc
+            raise McpNoReplyError(f"invalid message from the server: {line[:200]!r}") from exc
         if not isinstance(message, dict):
-            raise McpError(f"invalid message from the server: {line[:200]!r}")
+            raise McpNoReplyError(f"invalid message from the server: {line[:200]!r}")
         return message
 
     def _read_line(self, deadline: float) -> bytes:
@@ -148,13 +204,24 @@ class McpServer:
         while b"\n" not in self._buffer:
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([self._stdout], [], [], remaining)[0]:
-                raise McpError(f"no reply within {self._timeout}s")
+                raise McpNoReplyError(f"no reply within {self._timeout}s")
             chunk = os.read(self._stdout.fileno(), 65536)
             if not chunk:
-                raise McpError("the server closed its output (it exited or crashed)")
+                raise McpNoReplyError("the server closed its output (it exited or crashed)")
             self._buffer += chunk
         line, _, self._buffer = self._buffer.partition(b"\n")
         return line
+
+
+def _text(content: list[dict[str, Any]]) -> str:
+    """The text blocks of a tool result; other kinds of content are only named."""
+    parts = []
+    for block in content:
+        if block.get("type") == "text":
+            parts.append(block["text"])
+        else:
+            parts.append(f"[{block.get('type')} content omitted]")
+    return "\n".join(parts)
 
 
 def _answer(request: dict[str, Any]) -> dict[str, Any]:

@@ -153,7 +153,9 @@ def test_a_server_that_keeps_talking_without_replying_still_times_out(
 
 def test_a_late_reply_is_not_mistaken_for_the_next_response() -> None:
     """The reply to the request we gave up on arrives first: it must be dropped."""
-    with McpServer.start(fake(), timeout=0.3) as server:
+    # Give up on the sleep at 0.5 s; its reply comes at 0.6 s, so the echo after it
+    # waits ~0.1 s: well inside its own 0.5 s (equal times made this test flaky).
+    with McpServer.start(fake(), timeout=0.5) as server:
         with pytest.raises(McpError):
             server.request("test/sleep", {"seconds": 0.6})
         next_result = server.request("test/echo", {"n": 1})
