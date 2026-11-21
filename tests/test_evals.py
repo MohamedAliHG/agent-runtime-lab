@@ -19,6 +19,10 @@
 - Trajectory checks read what the agent did: tool_calls(result) lists the turn's
   calls in order; called(name, **arguments) passes if ONE call to name had at least
   those arguments (others may be anything).
+- Cost is read from a run's events, so errored runs and retries are counted:
+  model_calls are attempts (retries included), failed_calls the attempts that
+  raised, tokens the sum over finished calls. A task's cost covers ALL its runs:
+  errors are excluded from the pass rate, not from what was spent.
 """
 
 from collections.abc import Iterator, Sequence
@@ -27,16 +31,28 @@ import pytest
 
 from agentruntimelab.agent import Agent, TurnResult
 from agentruntimelab.evals import (
+    Cost,
     Outcome,
     RunResult,
     Task,
     TaskSummary,
     called,
+    cost_of,
     run_suite,
     summarize,
     tool_calls,
 )
-from agentruntimelab.events import TurnFinished
+from agentruntimelab.events import (
+    Event,
+    ModelCallFailed,
+    ModelCallFinished,
+    ModelCallStarted,
+    SessionStarted,
+    ToolCallFinished,
+    ToolCallStarted,
+    TurnFinished,
+    TurnStarted,
+)
 from agentruntimelab.messages import (
     AssistantMessage,
     Message,
@@ -73,7 +89,7 @@ class Agents:
     def __call__(self) -> Agent:
         model = ScriptedModel(next(self._scripts))
         self.models.append(model)
-        return Agent(model, tools=[MULTIPLY], max_steps=self._max_steps)
+        return Agent(model, tools=[MULTIPLY], max_steps=self._max_steps, sleep=lambda s: None)
 
 
 def says(text: str) -> Task:
@@ -211,14 +227,14 @@ def test_ctrl_c_stops_the_suite() -> None:
 # --- summarizing --------------------------------------------------------------------
 
 
-def run(task: str, outcome: Outcome, **checks: bool) -> RunResult:
+def run(task: str, outcome: Outcome, events: Sequence[Event] = (), **checks: bool) -> RunResult:
     return RunResult(
         task=task,
         outcome=outcome,
         checks=checks,
         result=None,
         error="boom" if outcome == "error" else None,
-        events=(),
+        events=tuple(events),
     )
 
 
@@ -314,3 +330,74 @@ def test_called_arguments_must_match_within_one_call() -> None:
     other = ToolCall(id="c9", name="multiply", arguments={"a": 1, "b": 7})
 
     assert called("multiply", a=2, b=7)(turn(MUL, other)) is False
+
+
+# --- cost: what a run spent, read from its events -----------------------------------
+
+DOWN = ModelError("503 overloaded", status_code=503, retryable=True)
+BAD_KEY = ModelError("401 invalid key", status_code=401)
+
+
+def test_cost_counts_model_calls_tool_calls_and_tokens() -> None:
+    [run_] = run_suite([says("6")], Agents([ASK_MUL, reply("6")]), repeats=1)
+
+    assert run_.cost == Cost(tokens=Usage(3, 3), model_calls=2, failed_calls=0, tool_calls=1)
+
+
+def test_cost_counts_every_attempt_so_retries_are_visible() -> None:
+    """A run that passed after a retry cost more than a clean one, even if it looks the same."""
+    [run_] = run_suite([says("a")], Agents([DOWN, DOWN, reply("a")]), repeats=1)
+
+    assert run_.outcome == "pass"
+    assert run_.cost == Cost(tokens=Usage(1, 1), model_calls=3, failed_calls=2, tool_calls=0)
+
+
+def test_a_run_that_errored_still_has_a_cost() -> None:
+    """It has no TurnResult, but the tokens before the failure were spent."""
+    [run_] = run_suite([says("a")], Agents([ASK_MUL, BAD_KEY]), repeats=1)
+
+    assert run_.outcome == "error"
+    assert run_.cost == Cost(tokens=Usage(2, 2), model_calls=2, failed_calls=1, tool_calls=1)
+
+
+def test_cost_of_reads_only_the_events() -> None:
+    events: list[Event] = [
+        SessionStarted(None, ("multiply",), 10),
+        TurnStarted(UserMessage("2x3?")),
+        ModelCallStarted(1),
+        ModelCallFailed(1, "ModelError", "429", 429, retryable=True),
+        ModelCallStarted(1),
+        ModelCallFinished(1, ASK_MUL),
+        ToolCallStarted(MUL),
+        ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
+        ModelCallStarted(2),
+        ModelCallFinished(2, reply("6")),
+        TurnFinished(stop_reason="end_turn", text="6"),
+    ]
+
+    assert cost_of(events) == Cost(Usage(3, 3), model_calls=3, failed_calls=1, tool_calls=1)
+    assert cost_of([]) == Cost()
+
+
+def test_costs_add_up_field_by_field() -> None:
+    a = Cost(Usage(10, 2), model_calls=2, failed_calls=1, tool_calls=1)
+    b = Cost(Usage(5, 1), model_calls=1, failed_calls=0, tool_calls=3)
+
+    assert a + b == Cost(Usage(15, 3), model_calls=3, failed_calls=1, tool_calls=4)
+    assert a + Cost() == a
+
+
+def test_a_tasks_cost_includes_its_errored_runs() -> None:
+    """Errors don't count toward the pass rate, but they were paid for."""
+    clean: list[Event] = [ModelCallStarted(1), ModelCallFinished(1, reply("a"))]
+    failed: list[Event] = [
+        ModelCallStarted(1),
+        ModelCallFinished(1, ASK_MUL),
+        ModelCallStarted(2),
+        ModelCallFailed(2, "ModelError", "401", 401),
+    ]
+
+    [summary] = summarize([run("t", "pass", clean, ok=True), run("t", "error", failed)])
+
+    assert (summary.passed, summary.graded, summary.errors) == (1, 1, 1)
+    assert summary.cost == Cost(Usage(3, 3), model_calls=3, failed_calls=1, tool_calls=0)

@@ -6,8 +6,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 from agentruntimelab.agent import Agent, TurnResult
-from agentruntimelab.events import Event
-from agentruntimelab.messages import AssistantMessage, ToolCall
+from agentruntimelab.events import (
+    Event,
+    ModelCallFailed,
+    ModelCallFinished,
+    ModelCallStarted,
+    ToolCallStarted,
+)
+from agentruntimelab.messages import AssistantMessage, ToolCall, Usage
 
 Check = Callable[[TurnResult], bool]
 Outcome = Literal["pass", "fail", "error"]
@@ -25,6 +31,24 @@ class Task:
 
 
 @dataclass(frozen=True)
+class Cost:
+    """What a run spent, red from its events. Failed calls report no tokens: a lower bound."""
+
+    tokens: Usage = Usage()
+    model_calls: int = 0  # attempts, retries included
+    failed_calls: int = 0  # attempts that raised
+    tool_calls: int = 0
+
+    def __add__(self, other: "Cost") -> "Cost":
+        return Cost(
+            tokens=self.tokens + other.tokens,
+            model_calls=self.model_calls + other.model_calls,
+            failed_calls=self.failed_calls + other.failed_calls,
+            tool_calls=self.tool_calls + other.tool_calls,
+        )
+
+
+@dataclass(frozen=True)
 class RunResult:
     """One attempt at a task by a fresh agent, and how it was graded."""
 
@@ -34,6 +58,10 @@ class RunResult:
     result: TurnResult | None  # None if the run raised
     error: str | None  # what broke, if the run errored
     events: tuple[Event, ...]  # the agent's whole log, to see what happened
+
+    @property
+    def cost(self) -> Cost:
+        return cost_of(self.events)
 
 
 @dataclass(frozen=True)
@@ -45,6 +73,7 @@ class TaskSummary:
     graded: int  # passed + failed
     errors: int
     check_passes: Mapping[str, int]  # per check, over graded runs
+    cost: Cost = Cost()  # over All runs: errors were paid for too
 
     @property
     def interval(self) -> tuple[float, float]:
@@ -103,6 +132,7 @@ def _summary(task: str, runs: list[RunResult]) -> TaskSummary:
         graded=len(graded),
         errors=len(runs) - len(graded),
         check_passes=check_passes,
+        cost=sum((run.cost for run in runs), Cost()),
     )
 
 
@@ -130,3 +160,19 @@ def called(name: str, **arguments: object) -> Check:
         )
 
     return check
+
+
+def cost_of(events: Iterable[Event]) -> Cost:
+    """Count what these events spent: attempts, failures, tool calls, tokens."""
+    cost = Cost()
+    for event in events:
+        match event:
+            case ModelCallStarted():
+                cost += Cost(model_calls=1)
+            case ModelCallFailed():
+                cost += Cost(failed_calls=1)
+            case ModelCallFinished(response=response):
+                cost += Cost(tokens=response.usage)
+            case ToolCallStarted():
+                cost += Cost(tool_calls=1)
+    return cost
