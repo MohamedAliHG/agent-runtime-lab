@@ -7,6 +7,7 @@ from typing import Literal
 
 from agentruntimelab.agent import Agent, TurnResult
 from agentruntimelab.events import Event
+from agentruntimelab.messages import AssistantMessage, ToolCall
 
 Check = Callable[[TurnResult], bool]
 Outcome = Literal["pass", "fail", "error"]
@@ -103,3 +104,29 @@ def _summary(task: str, runs: list[RunResult]) -> TaskSummary:
         errors=len(runs) - len(graded),
         check_passes=check_passes,
     )
+
+
+def tool_calls(result: TurnResult) -> list[ToolCall]:
+    """Every tool call the agent asked for in this turn, in order."""
+    return [
+        call
+        for message in result.messages
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+    ]
+
+
+def called(name: str, **arguments: object) -> Check:
+    """A check: some call to `name` had at least these arguments (others may be anything)"""
+
+    def check(result: TurnResult) -> bool:
+        return any(
+            call.name == name
+            and all(
+                key in call.arguments and call.arguments[key] == value
+                for key, value in arguments.items()
+            )
+            for call in tool_calls(result)
+        )
+
+    return check

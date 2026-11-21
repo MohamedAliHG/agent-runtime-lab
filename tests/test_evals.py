@@ -16,6 +16,9 @@
 - A BaseException that isn't an Exception (Ctrl-C) stops the suite.
 - The pass rate counts graded runs (pass + fail) only, and comes with a Wilson 95%
   interval: 4/5 doesn't mean 80%, it means "probably between 38% and 96%".
+- Trajectory checks read what the agent did: tool_calls(result) lists the turn's
+  calls in order; called(name, **arguments) passes if ONE call to name had at least
+  those arguments (others may be anything).
 """
 
 from collections.abc import Iterator, Sequence
@@ -23,12 +26,23 @@ from collections.abc import Iterator, Sequence
 import pytest
 
 from agentruntimelab.agent import Agent, TurnResult
-from agentruntimelab.evals import Outcome, RunResult, Task, TaskSummary, run_suite, summarize
+from agentruntimelab.evals import (
+    Outcome,
+    RunResult,
+    Task,
+    TaskSummary,
+    called,
+    run_suite,
+    summarize,
+    tool_calls,
+)
 from agentruntimelab.events import TurnFinished
 from agentruntimelab.messages import (
     AssistantMessage,
+    Message,
     ModelResponse,
     ToolCall,
+    ToolResultMessage,
     Usage,
     UserMessage,
 )
@@ -245,3 +259,58 @@ def test_with_no_graded_runs_the_pass_rate_could_be_anything() -> None:
     summary = TaskSummary("t", passed=0, graded=0, errors=3, check_passes={})
 
     assert summary.interval == (0.0, 1.0)
+
+
+# --- trajectory checks: what the agent did, not what it said -------------------------
+
+
+def turn(*calls: ToolCall) -> TurnResult:
+    """A turn whose assistant asked for each call in its own step, then answered."""
+    messages: list[Message] = [UserMessage("q")]
+    for call in calls:
+        messages.append(AssistantMessage(tool_calls=(call,)))
+        messages.append(ToolResultMessage(call_id=call.id, name=call.name, content="ok"))
+    messages.append(AssistantMessage("done"))
+    return TurnResult("done", "end_turn", Usage(1, 1), tuple(messages))
+
+
+TIME_PARIS = ToolCall(id="c2", name="get_current_time", arguments={"timezone": "Europe/Paris"})
+TIME_TOKYO = ToolCall(id="c3", name="get_current_time", arguments={"timezone": "Asia/Tokyo"})
+
+
+def test_tool_calls_are_every_call_of_the_turn_in_order() -> None:
+    two_in_one_step = AssistantMessage("Let me check.", tool_calls=(MUL, TIME_PARIS))
+    result = TurnResult("x", "end_turn", Usage(1, 1), (UserMessage("q"), two_in_one_step))
+
+    assert tool_calls(turn(MUL, TIME_TOKYO)) == [MUL, TIME_TOKYO]
+    assert tool_calls(result) == [MUL, TIME_PARIS]
+    assert tool_calls(turn()) == []
+
+
+def test_called_with_only_a_name_accepts_any_arguments() -> None:
+    assert called("multiply")(turn(MUL)) is True
+    assert called("multiply")(turn(TIME_TOKYO)) is False
+    assert called("multiply")(turn()) is False
+
+
+def test_called_with_arguments_needs_one_call_that_has_all_of_them() -> None:
+    """The arguments given must match; arguments not mentioned may be anything."""
+    assert called("multiply", a=2)(turn(MUL)) is True
+    assert called("multiply", a=2, b=3)(turn(MUL)) is True
+    assert called("multiply", a=5)(turn(MUL)) is False
+    assert called("multiply", c=1)(turn(MUL)) is False  # an argument the call didn't have
+    assert called("multiply", c=None)(turn(MUL)) is False  # left out is not None
+
+
+def test_called_looks_at_every_call_not_just_the_first() -> None:
+    check = called("get_current_time", timezone="Asia/Tokyo")
+
+    assert check(turn(TIME_PARIS, TIME_TOKYO)) is True
+    assert check(turn(TIME_PARIS)) is False
+
+
+def test_called_arguments_must_match_within_one_call() -> None:
+    """a=2 from one call and b=7 from another is not one call with a=2, b=7."""
+    other = ToolCall(id="c9", name="multiply", arguments={"a": 1, "b": 7})
+
+    assert called("multiply", a=2, b=7)(turn(MUL, other)) is False
