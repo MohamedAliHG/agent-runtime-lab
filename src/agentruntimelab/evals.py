@@ -1,0 +1,105 @@
+"""Evals: run tasks several times with fresh agents, grade every run, summarize."""
+
+import math
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.events import Event
+
+Check = Callable[[TurnResult], bool]
+Outcome = Literal["pass", "fail", "error"]
+
+Z_95 = 1.96  # 95% of a normal distribution lies within 1.96 standard deviations
+
+
+@dataclass(frozen=True)
+class Task:
+    """One input for the agent, and the checks its turn must pass."""
+
+    name: str
+    prompt: str
+    checks: Mapping[str, Check]
+
+
+@dataclass(frozen=True)
+class RunResult:
+    """One attempt at a task by a fresh agent, and how it was graded."""
+
+    task: str
+    outcome: Outcome
+    checks: Mapping[str, bool]  # empty if the run errored
+    result: TurnResult | None  # None if the run raised
+    error: str | None  # what broke, if the run errored
+    events: tuple[Event, ...]  # the agent's whole log, to see what happened
+
+
+@dataclass(frozen=True)
+class TaskSummary:
+    """A task's runs, counted. The pass rate is passed / graded: errors don't count."""
+
+    task: str
+    passed: int
+    graded: int  # passed + failed
+    errors: int
+    check_passes: Mapping[str, int]  # per check, over graded runs
+
+    @property
+    def interval(self) -> tuple[float, float]:
+        """Where the true pass rate probably is: the wilson 95% interval."""
+        if self.graded == 0:
+            return (0.0, 1.0)
+        n, p, z = self.graded, self.passed / self.graded, Z_95
+        center = (p + z**2 / (2 * n)) / (1 + z**2 / n)
+        spread = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+        return (max(0.0, center - spread), min(1.0, center + spread))
+
+
+def run_suite(
+    tasks: Sequence[Task], make_agent: Callable[[], Agent], repeats: int = 5
+) -> Iterator[RunResult]:
+    """Run every task `repeats` times, each with a fresh agent; yield each run as it ends."""
+    for task in tasks:
+        for _ in range(repeats):
+            yield _run(task, make_agent())
+
+
+def summarize(runs: Iterable[RunResult]) -> list[TaskSummary]:
+    """One summary per task, in the order the tasks first appear."""
+    by_task: dict[str, list[RunResult]] = {}
+    for run in runs:
+        by_task.setdefault(run.task, []).append(run)
+    return [_summary(task, task_runs) for task, task_runs in by_task.items()]
+
+
+def _run(task: Task, agent: Agent) -> RunResult:
+    try:
+        result = agent.send(task.prompt)
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+        return RunResult(task.name, "error", {}, None, error, agent.log.events)
+    checks: dict[str, bool] = {}
+    for name, check in task.checks.items():
+        try:
+            checks[name] = check(result)
+        except Exception as exc:
+            error = f"check {name!r} raised {type(exc).__name__}: {exc}"
+            return RunResult(task.name, "error", {}, result, error, agent.log.events)
+    outcome: Outcome = "pass" if all(checks.values()) else "fail"
+    return RunResult(task.name, outcome, checks, result, None, agent.log.events)
+
+
+def _summary(task: str, runs: list[RunResult]) -> TaskSummary:
+    graded = [run for run in runs if run.outcome != "error"]
+    check_passes: dict[str, int] = {}
+    for run in graded:
+        for name, ok in run.checks.items():
+            check_passes[name] = check_passes.get(name, 0) + int(ok)
+    return TaskSummary(
+        task,
+        passed=sum(run.outcome == "pass" for run in graded),
+        graded=len(graded),
+        errors=len(runs) - len(graded),
+        check_passes=check_passes,
+    )
