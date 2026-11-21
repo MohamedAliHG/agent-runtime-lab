@@ -9,11 +9,24 @@ from agentruntimelab.tools import ToolSpec
 
 
 class ModelError(Exception):
-    """An error raised by a model."""
+    """An error raised by a model.
 
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    retryable: the provider believes the same request may succeed later (rate
+    limit, server error, network). retry_after: the seconds the server asked us to
+    wait, if it said.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int | None = None,
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.retryable = retryable
+        self.retry_after = retry_after
 
 
 class ModelProvider(ABC):

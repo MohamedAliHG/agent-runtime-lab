@@ -158,7 +158,7 @@ def main() -> None:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
 
-    with ExitStack() as stack: # closes whatever was opened, in reverse order, on any exit
+    with ExitStack() as stack:  # closes whatever was opened, in reverse order, on any exit
         log = stack.enter_context(open_log(args.session))
         tools = list(TOOLS)
         if args.mcp:

@@ -209,6 +209,79 @@ def test_network_failure_becomes_model_error_without_status(
     assert excinfo.value.status_code is None
 
 
+# --- failures say whether retrying can help --------------------------------------
+
+
+def raised_by(handler: Handler) -> ModelError:
+    with pytest.raises(ModelError) as excinfo:
+        make_provider(handler).complete(None, USER_HI)
+    return excinfo.value
+
+
+@pytest.mark.parametrize(
+    ("status", "retryable"),
+    [
+        (429, True),  # rate limited: the limit resets
+        (500, True),  # server errors: a hiccup or overload
+        (502, True),
+        (503, True),
+        (504, True),
+        (400, False),  # the same request fails the same way forever
+        (401, False),
+        (404, False),
+        (413, False),
+    ],
+)
+def test_http_errors_say_whether_retrying_can_help(status: int, retryable: bool) -> None:
+    error = raised_by(respond_with({"error": {"message": "x"}}, status=status))
+
+    assert error.retryable is retryable
+
+
+@pytest.mark.parametrize(("header", "seconds"), [("2", 2.0), ("0.5", 0.5), ("0", 0.0)])
+def test_retry_after_is_passed_on_in_seconds(header: str, seconds: float) -> None:
+    error = raised_by(lambda request: httpx.Response(429, json={}, headers={"retry-after": header}))
+
+    assert error.retryable
+    assert error.retry_after == seconds
+
+
+@pytest.mark.parametrize("header", ["Wed, 21 Oct 2026 07:28:00 GMT", "soon", "-1", ""])
+def test_a_retry_after_that_is_not_a_number_of_seconds_is_ignored(header: str) -> None:
+    """HTTP also allows a date here; we only use seconds, and fall back to backoff."""
+    error = raised_by(lambda request: httpx.Response(429, json={}, headers={"retry-after": header}))
+
+    assert error.retryable
+    assert error.retry_after is None
+
+
+def test_without_a_retry_after_header_there_is_no_retry_after() -> None:
+    assert raised_by(respond_with({}, status=503)).retry_after is None
+
+
+@pytest.mark.parametrize(
+    ("exc_type", "retryable"),
+    [
+        (httpx.ConnectError, True),  # the network blinked
+        (httpx.ReadTimeout, True),
+        (httpx.ConnectTimeout, True),
+        (httpx.UnsupportedProtocol, False),  # a bad URL stays bad
+    ],
+)
+def test_network_failures_say_whether_retrying_can_help(
+    exc_type: type[httpx.RequestError], retryable: bool
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise exc_type("simulated", request=request)
+
+    assert raised_by(handler).retryable is retryable
+
+
+def test_a_malformed_success_body_is_not_retryable() -> None:
+    """Groq answered 200 with something we can't parse: a bug, not a hiccup."""
+    assert not raised_by(lambda request: httpx.Response(200, text="not json")).retryable
+
+
 # --- live (opt-in) ---------------------------------------------------------------
 
 
