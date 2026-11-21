@@ -79,8 +79,13 @@ def describe(event: Event) -> str:
                 f"model answered, step {step}: {said} "
                 f"[{response.stop_reason}, in={usage.input_tokens} out={usage.output_tokens}]"
             )
-        case ModelCallFailed(step=step, error_type=error_type, message=message, status_code=code):
-            return f"model FAILED, step {step}: {error_type} (status {code}): {short(message)}"
+        case ModelCallFailed(
+            step=step, error_type=error_type, message=message, status_code=code, retryable=again
+        ):
+            note = " [retryable]" if again else ""
+            return (
+                f"model FAILED, step {step}: {error_type} (status {code}): {short(message)}{note}"
+            )
         case ToolCallStarted(call=call):
             return f"tool started: {call.name}({call.arguments})"
         case ToolCallFinished(result=result):

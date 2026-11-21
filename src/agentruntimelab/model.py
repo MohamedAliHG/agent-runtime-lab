@@ -1,5 +1,6 @@
 """The model boundary"""
 
+import random
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -27,6 +28,26 @@ class ModelError(Exception):
         self.status_code = status_code
         self.retryable = retryable
         self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """When to make a failed model call again, and how long to wait first."""
+
+    max_attempts: int = 4  # attempts in all: 1 means never retry
+    base_delay: float = 1.0  # seconds: the first backoff bound, doubled each attempt
+    max_delay: float = 30.0  # seconds: the longest wait, and the longest Retry-After we accept
+
+    def delay(self, error: ModelError, attempt: int) -> float | None:
+        """Seconds to wait after failed attempt number `attempt`, or None to give up."""
+        if not error.retryable or attempt >= self.max_attempts:
+            return None
+        if error.retry_after is not None:
+            return error.retry_after if error.retry_after <= self.max_delay else None
+        return random.uniform(0, min(self.max_delay, self.base_delay * 2 ** (attempt - 1)))
+
+
+DEFAULT_RETRY = RetryPolicy()
 
 
 class ModelProvider(ABC):

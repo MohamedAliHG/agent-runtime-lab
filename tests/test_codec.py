@@ -56,6 +56,14 @@ EVERY_KIND: list[Event] = [
     ),
     ModelCallFailed(step=2, error_type="ModelError", message="down", status_code=503),
     ModelCallFailed(step=1, error_type="RuntimeError", message="bug", status_code=None),
+    ModelCallFailed(
+        step=1,
+        error_type="ModelError",
+        message="rate limited",
+        status_code=429,
+        retryable=True,
+        retry_after=2.5,
+    ),
     ToolCallStarted(CALL),
     ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="7.0")),
     ToolCallFinished(
@@ -165,7 +173,7 @@ GOLDEN_V1 = [
         '"content": "6", "name": "multiply", "is_error": false}}}',
         ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="6")),
     ),
-    (
+    (  # written before retries: retryable and retry_after take their defaults
         '{"v": 1, "seq": 1, "timestamp": "2026-11-14T09:30:15.123456+00:00", '
         '"type": "ModelCallFailed", "data": {"step": 2, "error_type": "ModelError", '
         '"message": "down", "status_code": 503}}',
