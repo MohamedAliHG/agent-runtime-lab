@@ -33,6 +33,17 @@ def test_model_error_carries_optional_status_code() -> None:
     assert ModelError("connection reset").status_code is None
 
 
+def test_a_model_error_is_not_retryable_unless_its_provider_says_so() -> None:
+    """Only the provider knows what its failures mean; by default, don't retry."""
+    plain = ModelError("bad request", status_code=400)
+    assert plain.retryable is False
+    assert plain.retry_after is None
+
+    limited = ModelError("rate limited", status_code=429, retryable=True, retry_after=2.0)
+    assert limited.retryable is True
+    assert limited.retry_after == 2.0
+
+
 # --- ModelProvider contract ---------------------------------------------------
 
 

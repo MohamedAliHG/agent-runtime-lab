@@ -43,6 +43,8 @@ class ModelCallFailed:
     error_type: str
     message: str
     status_code: int | None = None
+    retryable: bool = False
+    retry_after: float | None = None
 
 
 @dataclass(frozen=True)

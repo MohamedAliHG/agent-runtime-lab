@@ -20,9 +20,9 @@ and the state machine catches that.
 
 ```python
 def _record(self, event):
-    state = apply(self._state, event)   # 1. refuse impossible events
-    self._log.append(event)             # 2. on disk (fsync) before anything changes
-    self._state = state                 # 3. only now does the agent change
+    state = apply(self._state, event)  # 1. refuse impossible events
+    self._log.append(event)  # 2. on disk (fsync) before anything changes
+    self._state = state  # 3. only now does the agent change
 ```
 
 If step 1 or 2 fails, the agent is exactly as it was. This is one instance of a

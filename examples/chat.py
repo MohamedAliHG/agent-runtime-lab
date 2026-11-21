@@ -79,8 +79,13 @@ def describe(event: Event) -> str:
                 f"model answered, step {step}: {said} "
                 f"[{response.stop_reason}, in={usage.input_tokens} out={usage.output_tokens}]"
             )
-        case ModelCallFailed(step=step, error_type=error_type, message=message, status_code=code):
-            return f"model FAILED, step {step}: {error_type} (status {code}): {short(message)}"
+        case ModelCallFailed(
+            step=step, error_type=error_type, message=message, status_code=code, retryable=again
+        ):
+            note = " [retryable]" if again else ""
+            return (
+                f"model FAILED, step {step}: {error_type} (status {code}): {short(message)}{note}"
+            )
         case ToolCallStarted(call=call):
             return f"tool started: {call.name}({call.arguments})"
         case ToolCallFinished(result=result):
@@ -158,7 +163,7 @@ def main() -> None:
         sys.exit("GROQ_API_KEY is not set.")
     model = os.environ.get("GROQ_MODEL", DEFAULT_MODEL)
 
-    with ExitStack() as stack: # closes whatever was opened, in reverse order, on any exit
+    with ExitStack() as stack:  # closes whatever was opened, in reverse order, on any exit
         log = stack.enter_context(open_log(args.session))
         tools = list(TOOLS)
         if args.mcp:

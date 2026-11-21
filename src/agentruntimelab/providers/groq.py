@@ -63,11 +63,15 @@ class GroqProvider(ModelProvider):
                 timeout=self.timeout,
             )
         except httpx.RequestError as exc:
-            raise ModelError(f"Groq request failed: {exc}") from exc
+            retryable = isinstance(exc, httpx.TimeoutException | httpx.NetworkError)
+            raise ModelError(f"Groq request failed: {exc}", retryable=retryable) from exc
         if not response.is_success:
+            status = response.status_code
             raise ModelError(
-                f"Groq returned HTTP {response.status_code}: {_error_detail(response)}",
-                status_code=response.status_code,
+                f"Groq returned HTTP {status}: {_error_detail(response)}",
+                status_code=status,
+                retryable=status == 429 or status >= 500,
+                retry_after=_retry_after(response),
             )
         return _parse_response(response)
 
@@ -153,3 +157,12 @@ def _error_detail(response: httpx.Response) -> str:
         return str(response.json()["error"]["message"])
     except (KeyError, ValueError, TypeError):
         return response.text[:200]
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """The Retry-After header in seconds; None if absent or not seconds (e.g. a date)."""
+    try:
+        seconds = float(response.headers["retry-after"])
+    except (KeyError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None

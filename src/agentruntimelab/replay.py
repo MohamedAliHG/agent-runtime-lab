@@ -25,10 +25,14 @@ def replay_model(events: Iterable[Event]) -> ScriptedModel:
         match event:
             case ModelCallFinished(response=response):
                 script.append(response)
-            case ModelCallFailed(error_type="ModelError", message=message, status_code=status):
-                script.append(ModelError(message, status_code=status))
             case TurnFailed(error_type=error_type) if error_type != "ModelError":
                 raise ValueError(f"Cannot replay a turn that failed with {error_type}.")
+            case ModelCallFailed(error_type="ModelError") as failed:
+                script.append(
+                    ModelError(
+                        failed.message, failed.status_code, failed.retryable, failed.retry_after
+                    )
+                )
     return ScriptedModel(script)
 
 

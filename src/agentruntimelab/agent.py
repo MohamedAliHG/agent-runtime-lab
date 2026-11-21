@@ -1,6 +1,7 @@
 """The harness: the statful part that derives a stateless model"""
 
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from agentruntimelab.event_log import EventLog
@@ -25,7 +26,7 @@ from agentruntimelab.messages import (
     Usage,
     UserMessage,
 )
-from agentruntimelab.model import ModelError, ModelProvider
+from agentruntimelab.model import DEFAULT_RETRY, ModelError, ModelProvider, RetryPolicy
 from agentruntimelab.state import apply, fold
 from agentruntimelab.tools import Tool, execute_tool_call
 
@@ -55,6 +56,8 @@ class Agent:
         tools: Sequence[Tool] = (),
         max_steps: int = 10,
         log: EventLog | None = None,
+        retry: RetryPolicy = DEFAULT_RETRY,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -75,6 +78,8 @@ class Agent:
             raise ValueError(
                 f"the log was recorded with {self._state.config}, but this agent has {config}"
             )
+        self._retry = retry
+        self._sleep = sleep
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -148,17 +153,22 @@ class Agent:
                 self._call_model(state.step + 1, [*state.history, *state.pending])
 
     def _call_model(self, step: int, messages: list[Message]) -> None:
-        self._record(ModelCallStarted(step=step))
-        try:
-            response = self._model.complete(self._system_prompt, messages, self._tool_spec)
-        except Exception as exc:
-            status = exc.status_code if isinstance(exc, ModelError) else None
-            failed = ModelCallFailed(
-                step=step, error_type=type(exc).__name__, message=str(exc), status_code=status
-            )
-            self._record(failed)
-            raise
-        self._record(ModelCallFinished(step=step, response=response))
+        """Call the model for this step, again after failures the policy says may pass."""
+        attempt = 1
+        while True:
+            self._record(ModelCallStarted(step=step))
+            try:
+                response = self._model.complete(self._system_prompt, messages, self._tool_spec)
+            except Exception as exc:
+                self._record(_failed(step, exc))
+                wait = self._retry.delay(exc, attempt) if isinstance(exc, ModelError) else None
+                if wait is None:
+                    raise
+                self._sleep(wait)
+                attempt += 1
+                continue
+            self._record(ModelCallFinished(step=step, response=response))
+            return
 
     def _run_tool(self, call: ToolCall) -> None:
         self._record(ToolCallStarted(call))
@@ -181,3 +191,12 @@ class Agent:
     def _result(self, text: str, stop_reason: TurnStopReason) -> TurnResult:
         state = self._state
         return TurnResult(text, stop_reason, state.turn_usage, state.history[state.turn_start :])
+
+
+def _failed(step: int, exc: Exception) -> ModelCallFailed:
+    """A failed model call as plain data; a ModelError keeps its provider's facts."""
+    if not isinstance(exc, ModelError):
+        return ModelCallFailed(step, type(exc).__name__, str(exc))
+    return ModelCallFailed(
+        step, type(exc).__name__, str(exc), exc.status_code, exc.retryable, exc.retry_after
+    )
