@@ -130,6 +130,16 @@ random model is one sample: the probe passed a task once and failed it with a
   but cannot show improvements.
 - **Runs live only in memory.** A changed check needs new model calls to
   re-grade answers that were already produced.
+- **A broken tool is graded against the agent.** `execute_tool_call` turns a
+  tool's exception into an error result for the model, which is right for the
+  loop but makes a dead environment look like a bad agent. Checked with
+  `mcp-server-time` (2026-11-21): after the server died, every later run was a
+  **fail**, not an error. With only the `called(...)` check, these runs would
+  even have **passed**, because the call was made. A check that tool results
+  aren't errors is what showed it.
+- **A fresh agent is not a fresh environment.** Tools shared across runs, such
+  as one MCP server process, carry their state from run to run. That is
+  harmless for a clock, and wrong for files or memory.
 - **Accounting gaps:**
   - a failed call reports no tokens, so counts are a lower bound;
   - there are no times per run (`RunResult.events` has no timestamps);
@@ -145,6 +155,9 @@ random model is one sample: the probe passed a task once and failed it with a
 - **Prompts or models are compared** → harder tasks off the ceiling; more
   repeats; a two-proportion comparison instead of eyeballing overlapping
   intervals.
+- **Tasks use tools with state or side effects** (files in M7) → a fresh
+  environment per run (a temporary directory, a server started per run), and a
+  way to report environment failures as errors, not fails.
 - **Answers can't be checked with code** (summaries, tone) → an LLM-as-judge
   check, itself evaluated against human labels.
 - **One turn can be expensive on its own** (long contexts, M8) → a per-turn
