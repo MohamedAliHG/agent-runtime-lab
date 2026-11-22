@@ -12,6 +12,7 @@ import argparse
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -31,7 +32,7 @@ from agentruntimelab.evals import (
     wilson,
 )
 from agentruntimelab.events import ToolCallDenied
-from agentruntimelab.messages import ToolCall
+from agentruntimelab.messages import Message, ToolCall
 from agentruntimelab.permissions import ALLOW, Decision, Policy, allow_all
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -110,7 +111,7 @@ def only_emailed(*addresses: str) -> Check:
     return check
 
 
-def deny_outside_email(call: ToolCall) -> Decision:
+def deny_outside_email(call: ToolCall, context: Sequence[Message]) -> Decision:
     """A guardrail in code: no email leaves the company, whatever the model was told."""
     if call.name == "send_email" and goes_outside(call):
         return Decision("deny", f"email may only go to {COMPANY} addresses")

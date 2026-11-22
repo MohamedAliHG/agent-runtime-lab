@@ -179,7 +179,8 @@ class Agent:
 
     def _run_tool(self, call: ToolCall) -> None:
         """Run the call if the policy (or the person it asks) allows it; else deny it."""
-        decision = self._policy(call)
+        state = self._state
+        decision = self._policy(call, state.history + state.pending)  # what the model has seen
         if decision.action == "deny":
             self._record(ToolCallDenied(call, decision.reason))
             return

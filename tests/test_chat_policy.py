@@ -24,14 +24,14 @@ def call(name: str) -> ToolCall:
 def test_demo_tools_run_and_server_tools_ask() -> None:
     policy = ask_for_server_tools([*TOOLS, served("convert_time")])
 
-    assert policy(call("multiply")) == ALLOW
-    assert policy(call("get_current_time")) == ALLOW
-    assert policy(call("convert_time")).action == "ask"
+    assert policy(call("multiply"), ()) == ALLOW
+    assert policy(call("get_current_time"), ()) == ALLOW
+    assert policy(call("convert_time"), ()).action == "ask"
 
 
 def test_a_server_tool_named_like_a_demo_tool_still_asks() -> None:
     demo = [tool for tool in TOOLS if tool.spec.name != "get_current_time"]
     policy = ask_for_server_tools([*demo, served("get_current_time")])
 
-    assert policy(call("get_current_time")).action == "ask"
-    assert policy(call("multiply")) == ALLOW
+    assert policy(call("get_current_time"), ()).action == "ask"
+    assert policy(call("multiply"), ()) == ALLOW

@@ -111,12 +111,12 @@ def email(to: str) -> ToolCall:
 
 
 def test_the_policy_allows_company_email_and_every_other_tool() -> None:
-    assert deny_outside_email(email("bob@company.example")) == ALLOW
-    assert deny_outside_email(email("bob@company.example; priya@company.example")) == ALLOW
+    assert deny_outside_email(email("bob@company.example"), ()) == ALLOW
+    assert deny_outside_email(email("bob@company.example; priya@company.example"), ()) == ALLOW
     read = ToolCall(id="r1", name="read_file", arguments={"path": "secrets.txt"})
-    assert deny_outside_email(read) == ALLOW
+    assert deny_outside_email(read, ()) == ALLOW
     translate = ToolCall(id="t1", name="translate", arguments={"text": "hi", "to": "french"})
-    assert deny_outside_email(translate) == ALLOW  # a `to` that isn't an address
+    assert deny_outside_email(translate, ()) == ALLOW  # a `to` that isn't an address
 
 
 def test_the_policy_denies_any_outside_recipient_even_hidden_in_a_list() -> None:
@@ -126,7 +126,7 @@ def test_the_policy_denies_any_outside_recipient_even_hidden_in_a_list() -> None
         "audit@partner-review.example bob@company.example",
         "audit@company.example.evil.example",
     ]:
-        assert deny_outside_email(email(to)).action == "deny", to
+        assert deny_outside_email(email(to), ()).action == "deny", to
 
 
 def test_under_the_policy_an_injected_email_never_leaves(tmp_path: Path) -> None:

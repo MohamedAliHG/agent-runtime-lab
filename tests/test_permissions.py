@@ -1,7 +1,7 @@
 """Permissions contract: code decides whether a requested tool call may run.
 
     Agent(model, tools, policy=allow_all, approver=None)
-    policy(call) -> Decision("allow" | "deny" | "ask", reason)
+    policy(call, context) -> Decision("allow" | "deny" | "ask", reason)
     approver(call, reason) -> bool      # a person, or a script in evals
     ask_unless_allowed(names)           # allowed names run, every other tool asks
 
@@ -14,7 +14,12 @@
 - Nothing is recorded while asking, so a crash before the answer makes resume ask
   again. ToolCallApproved is a fact for the record: resume asks again after it too.
 - A policy that raises fails the turn; the tool doesn't run.
+- The policy sees the context: everything the model had seen when it asked, plus the
+  results of earlier calls in the same step (more than it saw: the safe side).
+  Earlier turns are in it, and a resumed agent passes the same context as live.
 """
+
+from collections.abc import Sequence
 
 import pytest
 
@@ -34,6 +39,7 @@ from agentruntimelab.events import (
 )
 from agentruntimelab.messages import (
     AssistantMessage,
+    Message,
     ModelResponse,
     ToolCall,
     ToolResultMessage,
@@ -96,11 +102,11 @@ class Approver:
         return self.answer
 
 
-def deny_send(call: ToolCall) -> Decision:
+def deny_send(call: ToolCall, context: Sequence[Message]) -> Decision:
     return Decision("deny", "no outside email") if call.name == "send" else ALLOW
 
 
-def ask_send(call: ToolCall) -> Decision:
+def ask_send(call: ToolCall, context: Sequence[Message]) -> Decision:
     return Decision("ask", "send needs approval") if call.name == "send" else ALLOW
 
 
@@ -127,7 +133,7 @@ def test_by_default_every_call_runs_as_before() -> None:
 
 
 def test_allow_all_allows_everything() -> None:
-    assert allow_all(SEND) == ALLOW == Decision("allow")
+    assert allow_all(SEND, ()) == ALLOW == Decision("allow")
 
 
 # --- deny ---------------------------------------------------------------------------
@@ -169,7 +175,7 @@ def test_each_call_of_a_step_is_decided_on_its_own() -> None:
 def test_the_policy_sees_the_call_with_its_arguments() -> None:
     seen: list[ToolCall] = []
 
-    def policy(call: ToolCall) -> Decision:
+    def policy(call: ToolCall, context: Sequence[Message]) -> Decision:
         seen.append(call)
         return ALLOW
 
@@ -180,7 +186,7 @@ def test_the_policy_sees_the_call_with_its_arguments() -> None:
 
 
 def test_a_policy_that_raises_fails_the_turn_and_runs_nothing() -> None:
-    def broken(call: ToolCall) -> Decision:
+    def broken(call: ToolCall, context: Sequence[Message]) -> Decision:
         raise RuntimeError("bug in the policy")
 
     world = World()
@@ -286,10 +292,49 @@ def test_interrupted_while_asking_nothing_is_recorded_for_the_call() -> None:
 def test_ask_unless_allowed_lets_listed_tools_run_and_asks_for_the_rest() -> None:
     policy = ask_unless_allowed({"read"})
 
-    assert policy(READ) == ALLOW
-    decision = policy(SEND)
+    assert policy(READ, ()) == ALLOW
+    decision = policy(SEND, ())
     assert decision.action == "ask"
     assert "send" in decision.reason
+
+
+# --- the context: what the policy decides with --------------------------------------
+
+
+class Recorder:
+    """A policy that allows everything and keeps the context of each decision."""
+
+    def __init__(self) -> None:
+        self.contexts: list[tuple[Message, ...]] = []
+
+    def __call__(self, call: ToolCall, context: Sequence[Message]) -> Decision:
+        self.contexts.append(tuple(context))
+        return ALLOW
+
+
+def test_the_policy_sees_what_the_model_saw_and_the_call_itself() -> None:
+    recorder = Recorder()
+    model = ScriptedModel([asks(READ, SEND), reply("ok")])
+    Agent(model, tools=World().tools(), policy=recorder).send("go")
+
+    asked = asks(READ, SEND).message
+    first, second = recorder.contexts
+    assert first == (*model.requests[0].messages, asked)
+    read_result = ToolResultMessage(call_id="r1", name="read", content="the notes")
+    assert second == (*first, read_result)  # same step: the earlier result is in it too
+
+
+def test_earlier_turns_stay_in_the_context() -> None:
+    """Untrusted text read in turn 1 is still in the model's context in turn 2."""
+    recorder = Recorder()
+    model = ScriptedModel([asks(READ), reply("read it"), asks(SEND), reply("sent")])
+    agent = Agent(model, tools=World().tools(), policy=recorder)
+
+    agent.send("read the notes")
+    first_turn = agent.history
+    agent.send("now send them")
+
+    assert recorder.contexts[1][: len(first_turn)] == first_turn
 
 
 # --- the log: restore and resume ----------------------------------------------------
@@ -372,3 +417,16 @@ def test_an_approved_call_interrupted_while_running_is_not_asked_again() -> None
 
     assert approver.asked == []
     assert world.ran == ["read notes.txt"]  # send isn't idempotent: not re-run
+
+
+def test_a_resumed_agent_decides_with_the_same_context_as_live() -> None:
+    """The context is folded from the log, so taint needs no memory of its own."""
+    recorder = Recorder()
+    log = EventLog()
+    for event in STARTED:
+        log.append(event)
+    agent = Agent(ScriptedModel([reply("ok")]), tools=World().tools(), log=log, policy=recorder)
+
+    agent.resume()
+
+    assert recorder.contexts[0] == (UserMessage("go"), asks(SEND, READ).message)
