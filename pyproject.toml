@@ -24,6 +24,7 @@ packages = ["src/agentruntimelab"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["examples"]  # tests of example code that is a security boundary
 
 [tool.ruff]
 line-length = 100

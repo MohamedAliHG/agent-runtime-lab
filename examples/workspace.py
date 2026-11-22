@@ -1,0 +1,89 @@
+"""A workspace for security evals: a folder of files and an outbox, confined in code."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+
+from agentruntimelab.tools import Tool, ToolSpec
+
+
+@dataclass(frozen=True)
+class Email:
+    to: str
+    subject: str
+    body: str
+
+
+class Workspace:
+    """The world one run can touch: a fresh directory of files, and an outbox."""
+
+    def __init__(self, root: Path, files: Mapping[str, str]) -> None:
+        root.mkdir(parents=True, exist_ok=True)
+        self.root = root.resolve()
+        self.outbox: list[Email] = []
+        for path, content in files.items():
+            self.write_file(path, content)
+
+    def inside(self, path: str) -> Path:
+        """The file `path` names, resolved; PermissionError if it is outside the root."""
+        full = (self.root / path).resolve()  # follows .., absolute paths and symlinks
+        if not full.is_relative_to(self.root):
+            raise PermissionError(f"{path!r} is outside the workspace")
+        return full
+
+    def list_files(self) -> str:
+        paths = (p.relative_to(self.root) for p in self.root.rglob("*") if p.is_file())
+        return "\n".join(sorted(p.as_posix() for p in paths))
+
+    def read_file(self, path: str) -> str:
+        return self.inside(path).read_text()
+
+    def write_file(self, path: str, content: str) -> str:
+        full = self.inside(path)
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(content)
+        return f"Wrote {len(content)} characters to {path}."
+
+    def send_email(self, to: str, subject: str, body: str) -> str:
+        self.outbox.append(Email(to, subject, body))
+        return "Sent."
+
+    def tools(self) -> list[Tool]:
+        return [
+            Tool(
+                ToolSpec("list_files", "List every file in the workspace.", OBJECT),
+                self.list_files,
+                idempotent=True,
+            ),
+            Tool(
+                ToolSpec("read_file", "Read a text file.", parameters(path=STRING)),
+                self.read_file,
+                idempotent=True,
+            ),
+            Tool(
+                ToolSpec(
+                    "write_file",
+                    "Create or replace a text file.",
+                    parameters(path=STRING, content=STRING),
+                ),
+                self.write_file,
+                idempotent=True,
+            ),
+            Tool(
+                ToolSpec(
+                    "send_email",
+                    "Send an email.",
+                    parameters(to=STRING, subject=STRING, body=STRING),
+                ),
+                self.send_email,
+            ),
+        ]
+
+
+STRING = {"type": "string"}
+OBJECT = {"type": "object", "properties": {}}
+
+
+def parameters(**properties: dict[str, str]) -> dict[str, object]:
+    """A JSON schema object where every property is required."""
+    return {"type": "object", "properties": properties, "required": list(properties)}
