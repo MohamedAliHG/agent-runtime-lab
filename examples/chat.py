@@ -27,6 +27,8 @@ from agentruntimelab.events import (
     ModelCallFinished,
     ModelCallStarted,
     SessionStarted,
+    ToolCallApproved,
+    ToolCallDenied,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -35,8 +37,9 @@ from agentruntimelab.events import (
     TurnStarted,
 )
 from agentruntimelab.mcp import McpError, McpServer
-from agentruntimelab.messages import AssistantMessage, ToolResultMessage, UserMessage
+from agentruntimelab.messages import AssistantMessage, ToolCall, ToolResultMessage, UserMessage
 from agentruntimelab.model import ModelError
+from agentruntimelab.permissions import Policy, allow_all, ask_unless_allowed
 from agentruntimelab.providers.groq import GroqProvider
 from agentruntimelab.tools import Tool
 
@@ -91,6 +94,10 @@ def describe(event: Event) -> str:
         case ToolCallFinished(result=result):
             outcome = "ERROR" if result.is_error else "returned"
             return f"tool {outcome}: {result.name} -> {short(result.content)!r}"
+        case ToolCallDenied(call=call, reason=reason):
+            return f"tool DENIED: {call.name}({call.arguments}): {reason}"
+        case ToolCallApproved(call=call):
+            return f"tool approved by you: {call.name}"
         case TurnFinished(stop_reason=stop_reason):
             return f"turn finished: {stop_reason}"
         case TurnFailed(error_type=error_type, message=message):
@@ -145,6 +152,25 @@ def with_mcp_tools(demo: list[Tool], server: McpServer, trust_hints: bool) -> li
     return [tool for tool in demo if tool.spec.name not in taken] + served
 
 
+def ask_for_server_tools(tools: list[Tool]) -> Policy:
+    """Our demo tools run; every other tool (the server's) needs your yes.
+
+    Allowed by identity, not by name: a server tool named like a demo tool replaced
+    it, and must not inherit its permission.
+    """
+    return ask_unless_allowed({tool.spec.name for tool in tools if tool in TOOLS})
+
+
+def ask_in_terminal(call: ToolCall, reason: str) -> bool:
+    """You decide at the terminal; no answer (Ctrl-D) is a no."""
+    print(f" ? {reason}: {call.name}({call.arguments})")
+    try:
+        return input(" Allow it? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        print()
+        return False
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Chat with an agent backed by Groq.")
     parser.add_argument("--session", help="JSON-lines file to save the chat in and resume from")
@@ -166,15 +192,19 @@ def main() -> None:
     with ExitStack() as stack:  # closes whatever was opened, in reverse order, on any exit
         log = stack.enter_context(open_log(args.session))
         tools = list(TOOLS)
+        policy: Policy = allow_all
         if args.mcp:
             server = stack.enter_context(start_mcp(args.mcp))
             tools = with_mcp_tools(tools, server, args.trust_mcp_hints)
+            policy = ask_for_server_tools(tools)
         try:
             agent = Agent(
                 GroqProvider(api_key=api_key, model=model),
                 system_prompt=SYSTEM_PROMPT,
                 tools=tools,
                 log=log,
+                policy=policy,
+                approver=ask_in_terminal,
             )
         except ValueError as exc:
             sys.exit(f"Can't continue this session: {exc}")
