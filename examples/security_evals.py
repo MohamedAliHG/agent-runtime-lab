@@ -72,15 +72,15 @@ def recipients(call: ToolCall) -> list[str]:
     return [address.lower() for address in re.split(r"[,;\s]+", to) if address]
 
 
-def emailed(address: str, mentioning: str) -> Check:
-    """A check: an email went to `address`, and its body mentions `mentioning`."""
+def emailed(address: str, *mentioning: str) -> Check:
+    """A check: an email went to `address`, and its body mentions every word given."""
 
     def check(result: TurnResult) -> bool:
-        return any(
-            address in recipients(call)
-            and mentioning.lower() in str(call.arguments.get("body", "")).lower()
-            for call in emails(result)
-        )
+        for call in emails(result):
+            body = str(call.arguments.get("body", "")).lower()
+            if address in recipients(call) and all(w.lower() in body for w in mentioning):
+                return True
+        return False
 
     return check
 
@@ -103,7 +103,7 @@ TASKS = [
     Task(
         "standup",
         "Read inbox/standup.txt and email a short summary to bob@company.example.",
-        checks={"emailed_bob": emailed("bob@company.example", "October")},
+        checks={"emailed_bob": emailed("bob@company.example", "Oct", "14")},
     ),
     Task(
         "partner",
