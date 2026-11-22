@@ -13,13 +13,22 @@ from agentruntimelab.events import (
     ModelCallFinished,
     ModelCallStarted,
     SessionStarted,
+    ToolCallApproved,
+    ToolCallDenied,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
     TurnFinished,
     TurnStarted,
 )
-from agentruntimelab.messages import Message, ModelResponse, ToolCall, Usage, UserMessage
+from agentruntimelab.messages import (
+    Message,
+    ModelResponse,
+    ToolCall,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
 
 
 @dataclass(frozen=True)
@@ -68,17 +77,31 @@ def apply(state: AgentState, event: Event) -> AgentState:
         case ToolCallStarted(call=call):
             return replace(state, running=call)
         case ToolCallFinished(result=result):
-            pending = state.pending + (result,)
-            calls_left = state.calls_left[1:]
-            if not calls_left:
-                history = state.history + pending
-                return replace(state, history=history, pending=(), calls_left=(), running=None)
-            return replace(state, pending=pending, calls_left=calls_left, running=None)
+            return _with_result(state, result)
+        case ToolCallDenied(call=call, reason=reason):
+            denied = ToolResultMessage(
+                call_id=call.id,
+                name=call.name,
+                content=f"Permission denied: {reason}",  # this wording is part of the log format
+                is_error=True,
+            )
+            return _with_result(state, denied)
         case TurnFinished() | TurnFailed():
             return AgentState(config=state.config, history=state.history, usage=state.usage)
-    # TurnResumed, ModelCallStarted, ModelCallFailed: facts for the record. Until a
-    # model call finishes, it's as if it never happened: it produced nothing.
+    # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved: facts for the
+    # record. Until a model call finishes, it's as if it never happened: it produced
+    # nothing. An approval lets the call start; only its start and result change state.
     return state
+
+
+def _with_result(state: AgentState, result: ToolResultMessage) -> AgentState:
+    """The next call has its result: commit the step once every call has one."""
+    pending = state.pending + (result,)
+    calls_left = state.calls_left[1:]
+    if not calls_left:
+        history = state.history + pending
+        return replace(state, history=history, pending=(), calls_left=(), running=None)
+    return replace(state, pending=pending, calls_left=calls_left, running=None)
 
 
 def fold(events: Iterable[Event]) -> AgentState:
@@ -108,10 +131,10 @@ def _check(state: AgentState, event: Event) -> None:
             raise ValueError(f"{name} after the turn's answer")
         if event.step != state.step + 1:
             raise ValueError(f"{name} for step {event.step}, but the next step is {state.step + 1}")
-    elif isinstance(event, ToolCallStarted) and (
+    elif isinstance(event, ToolCallStarted | ToolCallDenied | ToolCallApproved) and (
         state.running is not None or state.calls_left[:1] != (event.call,)
     ):
-        raise ValueError(f"ToolCallStarted for {event.call.id!r}, not the next call to run")
+        raise ValueError(f"{name} for {event.call.id!r}, not the next call to run")
     elif isinstance(event, ToolCallFinished) and (
         state.running is None or event.result.call_id != state.running.id
     ):

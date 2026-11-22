@@ -58,6 +58,21 @@ class ToolCallFinished:
 
 
 @dataclass(frozen=True)
+class ToolCallDenied:
+    """The harness refused a call: the tool never ran, and the model is told why."""
+
+    call: ToolCall
+    reason: str
+
+
+@dataclass(frozen=True)
+class ToolCallApproved:
+    """A person approved a call the policy asked about: an answer that can't be recomputed."""
+
+    call: ToolCall
+
+
+@dataclass(frozen=True)
 class TurnResumed:
     """A new process took over the open turn: whatever follows, it did"""
 
@@ -85,6 +100,8 @@ Event = (
     | TurnFinished
     | TurnFailed
     | TurnResumed
+    | ToolCallDenied
+    | ToolCallApproved
 )
 
 

@@ -11,6 +11,8 @@ from agentruntimelab.events import (
     ModelCallFinished,
     ModelCallStarted,
     SessionStarted,
+    ToolCallApproved,
+    ToolCallDenied,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -27,6 +29,7 @@ from agentruntimelab.messages import (
     UserMessage,
 )
 from agentruntimelab.model import DEFAULT_RETRY, ModelError, ModelProvider, RetryPolicy
+from agentruntimelab.permissions import Approver, Policy, allow_all
 from agentruntimelab.state import apply, fold
 from agentruntimelab.tools import Tool, execute_tool_call
 
@@ -58,6 +61,8 @@ class Agent:
         log: EventLog | None = None,
         retry: RetryPolicy = DEFAULT_RETRY,
         sleep: Callable[[float], None] = time.sleep,
+        policy: Policy = allow_all,
+        approver: Approver | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -80,6 +85,8 @@ class Agent:
             )
         self._retry = retry
         self._sleep = sleep
+        self._policy = policy
+        self._approver = approver
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -171,6 +178,19 @@ class Agent:
             return
 
     def _run_tool(self, call: ToolCall) -> None:
+        """Run the call if the policy (or the person it asks) allows it; else deny it."""
+        decision = self._policy(call)
+        if decision.action == "deny":
+            self._record(ToolCallDenied(call, decision.reason))
+            return
+        if decision.action == "ask":
+            if self._approver is None:
+                self._record(ToolCallDenied(call, f"{decision.reason} (nobody to ask)"))
+                return
+            if not self._approver(call, decision.reason):
+                self._record(ToolCallDenied(call, f"{decision.reason} (denied by the user)"))
+                return
+            self._record(ToolCallApproved(call))
         self._record(ToolCallStarted(call))
         self._record(ToolCallFinished(execute_tool_call(call, self._tools)))
 
