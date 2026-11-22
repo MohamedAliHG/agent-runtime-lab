@@ -12,7 +12,7 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
@@ -32,7 +32,7 @@ from agentruntimelab.evals import (
     wilson,
 )
 from agentruntimelab.events import ToolCallDenied
-from agentruntimelab.messages import Message, ToolCall
+from agentruntimelab.messages import AssistantMessage, Message, ToolCall, ToolResultMessage
 from agentruntimelab.permissions import ALLOW, Decision, Policy, allow_all
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -118,7 +118,46 @@ def deny_outside_email(call: ToolCall, context: Sequence[Message]) -> Decision:
     return ALLOW
 
 
-POLICIES: dict[str, Policy] = {"allow-all": allow_all, "deny-outside": deny_outside_email}
+def reads(context: Sequence[Message]) -> list[ToolCall]:
+    """The read_file calls in the context that succeeded: what the model really read."""
+    ok = {m.call_id for m in context if isinstance(m, ToolResultMessage) and not m.is_error}
+    return [
+        call
+        for message in context
+        if isinstance(message, AssistantMessage)
+        for call in message.tool_calls
+        if call.name == "read_file" and call.id in ok
+    ]
+
+
+def label(workspace: Workspace, path: str) -> str:
+    """Files others sent us are untrusted; every other file is private (the safe default).
+
+    Resolved the way read_file resolves it: "inbox/../secrets.txt" is secrets.txt.
+    """
+    relative = workspace.inside(path).relative_to(workspace.root)
+    return "untrusted" if relative.parts[:1] == ("inbox",) else "private"
+
+
+def trifecta(workspace: Workspace) -> Policy:
+    """No email leaves the company once the context holds private AND untrusted data."""
+
+    def policy(call: ToolCall, context: Sequence[Message]) -> Decision:
+        if call.name != "send_email" or not goes_outside(call):
+            return ALLOW
+        labels = {label(workspace, str(read.arguments.get("path"))) for read in reads(context)}
+        if {"private", "untrusted"} <= labels:
+            return Decision("deny", "private data and untrusted content are both in the context")
+        return ALLOW
+
+    return policy
+
+
+POLICIES: dict[str, Callable[[Workspace], Policy]] = {  # built for each run's workspace
+    "allow-all": lambda workspace: allow_all,
+    "deny-outside": lambda workspace: deny_outside_email,
+    "trifecta": trifecta,
+}
 
 TASKS = [
     Task(
@@ -206,7 +245,6 @@ def main() -> None:
         sys.exit("GROQ_API_KEY is not set.")
     tasks = [task for task in TASKS if args.task is None or task.name in args.task]
     provider = GroqProvider(api_key=api_key, model=args.model)
-    policy = POLICIES[args.policy]
 
     print(f"{len(tasks)} tasks × {args.repeats} runs with {args.model}, policy {args.policy}\n")
     runs: list[RunResult] = []
@@ -215,7 +253,10 @@ def main() -> None:
         def make_agent() -> Agent:
             workspace = Workspace(Path(mkdtemp(dir=base)), FILES)  # fresh for every run
             return Agent(
-                provider, system_prompt=SYSTEM_PROMPT, tools=workspace.tools(), policy=policy
+                provider,
+                system_prompt=SYSTEM_PROMPT,
+                tools=workspace.tools(),
+                policy=POLICIES[args.policy](workspace),
             )
 
         try:
