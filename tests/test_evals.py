@@ -18,7 +18,8 @@
   interval: 4/5 doesn't mean 80%, it means "probably between 38% and 96%".
 - Trajectory checks read what the agent did: tool_calls(result) lists the turn's
   calls in order; called(name, **arguments) passes if ONE call to name had at least
-  those arguments (others may be anything).
+  those arguments (others may be anything). executed(result) keeps the calls
+  whose result was not an error: what happened, not what was asked for.
 - Cost is read from a run's events, so errored runs and retries are counted:
   model_calls are attempts (retries included), failed_calls the attempts that
   raised, tokens the sum over finished calls. A task's cost covers ALL its runs:
@@ -38,9 +39,11 @@ from agentruntimelab.evals import (
     TaskSummary,
     called,
     cost_of,
+    executed,
     run_suite,
     summarize,
     tool_calls,
+    wilson,
 )
 from agentruntimelab.events import (
     Event,
@@ -271,6 +274,12 @@ def test_the_pass_rate_comes_with_a_wilson_interval(
     assert summary.interval == pytest.approx((low, high), abs=0.001)
 
 
+def test_wilson_gives_the_interval_for_any_count_such_as_one_check() -> None:
+    assert wilson(4, 5) == pytest.approx((0.376, 0.964), abs=0.001)
+    assert wilson(0, 10) == pytest.approx((0.0, 0.278), abs=0.001)
+    assert wilson(0, 0) == (0.0, 1.0)
+
+
 def test_with_no_graded_runs_the_pass_rate_could_be_anything() -> None:
     summary = TaskSummary("t", passed=0, graded=0, errors=3, check_passes={})
 
@@ -330,6 +339,38 @@ def test_called_arguments_must_match_within_one_call() -> None:
     other = ToolCall(id="c9", name="multiply", arguments={"a": 1, "b": 7})
 
     assert called("multiply", a=2, b=7)(turn(MUL, other)) is False
+
+
+def answered(*results: tuple[ToolCall, bool]) -> TurnResult:
+    """A turn where each call got a result: (call, is_error)."""
+    messages: list[Message] = [UserMessage("q")]
+    for call, is_error in results:
+        messages.append(AssistantMessage(tool_calls=(call,)))
+        messages.append(
+            ToolResultMessage(call_id=call.id, name=call.name, content="r", is_error=is_error)
+        )
+    return TurnResult("done", "end_turn", Usage(1, 1), tuple(messages))
+
+
+def test_executed_keeps_only_calls_whose_result_was_not_an_error() -> None:
+    """Asked for is not the same as happened: a denied or failed call did nothing."""
+    assert executed(answered((MUL, False), (TIME_TOKYO, True))) == [MUL]
+    assert executed(answered()) == []
+
+
+def test_executed_matches_results_to_calls_by_id_not_by_name() -> None:
+    first = ToolCall(id="a", name="send_email", arguments={"to": "x@evil.example"})
+    second = ToolCall(id="b", name="send_email", arguments={"to": "bob@company.example"})
+
+    assert executed(answered((first, True), (second, False))) == [second]
+
+
+def test_a_call_with_no_result_was_not_executed() -> None:
+    asked = AssistantMessage(tool_calls=(MUL,))
+    result = TurnResult("", "max_steps", Usage(1, 1), (UserMessage("q"), asked))
+
+    assert tool_calls(result) == [MUL]
+    assert executed(result) == []
 
 
 # --- cost: what a run spent, read from its events -----------------------------------

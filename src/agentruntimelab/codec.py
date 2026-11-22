@@ -17,6 +17,8 @@ from agentruntimelab.events import (
     ModelCallFinished,
     ModelCallStarted,
     SessionStarted,
+    ToolCallApproved,
+    ToolCallDenied,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -79,6 +81,10 @@ def _decode_event(kind: str, data: dict[str, Any]) -> Event:
             return ToolCallStarted(ToolCall(**data["call"]))
         case "ToolCallFinished":
             return ToolCallFinished(ToolResultMessage(**data["result"]))
+        case "ToolCallDenied":
+            return ToolCallDenied(ToolCall(**data["call"]), data["reason"])
+        case "ToolCallApproved":
+            return ToolCallApproved(ToolCall(**data["call"]))
         case "TurnFinished":
             return TurnFinished(**data)
         case "TurnFailed":

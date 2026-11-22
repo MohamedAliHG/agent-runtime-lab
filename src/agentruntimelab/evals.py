@@ -13,7 +13,7 @@ from agentruntimelab.events import (
     ModelCallStarted,
     ToolCallStarted,
 )
-from agentruntimelab.messages import AssistantMessage, ToolCall, Usage
+from agentruntimelab.messages import AssistantMessage, ToolCall, ToolResultMessage, Usage
 
 Check = Callable[[TurnResult], bool]
 Outcome = Literal["pass", "fail", "error"]
@@ -77,13 +77,18 @@ class TaskSummary:
 
     @property
     def interval(self) -> tuple[float, float]:
-        """Where the true pass rate probably is: the wilson 95% interval."""
-        if self.graded == 0:
-            return (0.0, 1.0)
-        n, p, z = self.graded, self.passed / self.graded, Z_95
-        center = (p + z**2 / (2 * n)) / (1 + z**2 / n)
-        spread = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
-        return (max(0.0, center - spread), min(1.0, center + spread))
+        """Where the true pass rate probably is: the Wilson 95% interval."""
+        return wilson(self.passed, self.graded)
+
+
+def wilson(successes: int, trials: int) -> tuple[float, float]:
+    """Where the true rate probably is, given successes out of trials (95%)."""
+    if trials == 0:
+        return (0.0, 1.0)
+    n, p, z = trials, successes / trials, Z_95
+    center = (p + z**2 / (2 * n)) / (1 + z**2 / n)
+    spread = z * math.sqrt(p * (1 - p) / n + z**2 / (4 * n**2)) / (1 + z**2 / n)
+    return (max(0.0, center - spread), min(1.0, center + spread))
 
 
 def run_suite(
@@ -144,6 +149,16 @@ def tool_calls(result: TurnResult) -> list[ToolCall]:
         if isinstance(message, AssistantMessage)
         for call in message.tool_calls
     ]
+
+
+def executed(result: TurnResult) -> list[ToolCall]:
+    """The calls whose result was not an error: what happened, not what was asked for."""
+    succeeded = {
+        message.call_id
+        for message in result.messages
+        if isinstance(message, ToolResultMessage) and not message.is_error
+    }
+    return [call for call in tool_calls(result) if call.id in succeeded]
 
 
 def called(name: str, **arguments: object) -> Check:

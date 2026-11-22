@@ -21,6 +21,8 @@ from agentruntimelab.events import (
     ModelCallFinished,
     ModelCallStarted,
     SessionStarted,
+    ToolCallApproved,
+    ToolCallDenied,
     ToolCallFinished,
     ToolCallStarted,
     TurnFailed,
@@ -65,6 +67,8 @@ EVERY_KIND: list[Event] = [
         retry_after=2.5,
     ),
     ToolCallStarted(CALL),
+    ToolCallDenied(CALL, "multiplying is not allowed today"),
+    ToolCallApproved(CALL),
     ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="7.0")),
     ToolCallFinished(
         ToolResultMessage(call_id="c2", name="read", content="FileNotFoundError: x", is_error=True)
