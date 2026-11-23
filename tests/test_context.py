@@ -2,7 +2,7 @@
 
     Agent(model, tools, view=everything)
     view(messages) -> messages sent      # pure: recomputed, never recorded
-    clear_old_results(keep)              # older tool results become a short note
+    clear_old_results(keep)              # results of older steps become a short note
     cap_results(max_chars)               # a long result keeps its start and end
     chain(*views)                        # applied in order
 
@@ -10,8 +10,9 @@
   result in full, and the M7 policy decides with the full history.
 - A view keeps every message, in order: each call keeps its one result (call_id,
   name, is_error), so the provider's pairing rule can't break.
-- The newest `keep` results are never touched, and a note never costs more than
-  the result it replaces.
+- Every result of the newest `keep` steps is untouched (a step: one assistant
+  message asking for tools, and its results), so the model sees all it just asked
+  for, even several calls at once. A note never costs more than what it replaces.
 - A resumed agent shows the model exactly what the live agent would have shown.
 """
 
@@ -112,6 +113,42 @@ def test_an_error_result_stays_marked_as_an_error_when_cleared() -> None:
 
     assert cleared.is_error
     assert cleared.content.startswith("[cleared")
+
+
+def parallel(*call_ids: str) -> AssistantMessage:
+    """One step asking for several reads at once."""
+    calls = tuple(ToolCall(id=c, name="read", arguments={}) for c in call_ids)
+    return AssistantMessage(tool_calls=calls)
+
+
+def test_every_result_of_the_newest_step_stays_whole_even_several() -> None:
+    """keep counts steps, not results: two reads asked together are seen together."""
+    messages: list[Message] = [UserMessage("go"), call("c1"), result("c1")]
+    messages += [parallel("c2", "c3"), result("c2"), result("c3")]
+
+    shown = results_of(clear_old_results(keep=1)(messages))
+
+    assert shown[0].content.startswith("[cleared")
+    assert shown[1:] == results_of(messages)[1:]
+
+
+def test_keep_two_keeps_two_steps_however_many_results_they_have() -> None:
+    messages: list[Message] = [UserMessage("go"), call("c1"), result("c1")]
+    messages += [parallel("c2", "c3"), result("c2"), result("c3"), call("c4"), result("c4")]
+
+    shown = results_of(clear_old_results(keep=2)(messages))
+
+    assert [r.content.startswith("[cleared") for r in shown] == [True, False, False, False]
+
+
+def test_an_answer_from_an_earlier_turn_is_not_a_step() -> None:
+    """Only messages asking for tools count: turn 1's answer must not use up `keep`."""
+    messages: list[Message] = [UserMessage("first"), call("c1"), result("c1")]
+    messages += [AssistantMessage("done"), UserMessage("second"), call("c2"), result("c2")]
+
+    shown = results_of(clear_old_results(keep=2)(messages))
+
+    assert shown == results_of(messages)
 
 
 def test_with_no_more_results_than_keep_nothing_changes() -> None:

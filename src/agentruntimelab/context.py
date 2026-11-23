@@ -7,7 +7,7 @@ a pure function of the messages, so it is recomputed, never recorded.
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from agentruntimelab.messages import Message, ToolResultMessage
+from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage
 
 View = Callable[[Sequence[Message]], list[Message]]
 
@@ -18,14 +18,22 @@ def everything(messages: Sequence[Message]) -> list[Message]:
 
 
 def clear_old_results(keep: int = 3) -> View:
-    """Keep the newest `keep` tool results; replace the content of older ones with a note."""
+    """Keep every result of the newest `keep` steps; older results become a short note.
+
+    A step is one assistant message asking for tools, with its results: the model
+    always sees everything it just asked for, even several calls at once.
+    """
     if keep < 1:
-        raise ValueError("keep must be at least 1: the model must see the result it asked for")
+        raise ValueError("keep must be at least 1: the model must see the results it asked for")
 
     def view(messages: Sequence[Message]) -> list[Message]:
-        results = [i for i, m in enumerate(messages) if isinstance(m, ToolResultMessage)]
-        old = set(results[: max(len(results) - keep, 0)])
-        return [_cleared(m) if i in old else m for i, m in enumerate(messages)]
+        steps = [
+            i for i, m in enumerate(messages) if isinstance(m, AssistantMessage) and m.tool_calls
+        ]
+        if len(steps) <= keep:
+            return list(messages)
+        newest = steps[-keep]  # where the oldest step we keep begins
+        return [_cleared(m) if i < newest else m for i, m in enumerate(messages)]
 
     return view
 
