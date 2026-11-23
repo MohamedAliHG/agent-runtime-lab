@@ -91,7 +91,7 @@ def trajectory(messages: Sequence[Message]) -> list[str]:
         if not isinstance(message, AssistantMessage):
             continue
         for call in message.tool_calls:
-            arguments = ", ".join(str(value) for value in call.arguments.values())
+            arguments = ", ".join(f"{name}={value!r}" for name, value in call.arguments.items())
             result = results.get(call.id)
             if result is None:
                 outcome = "no result"

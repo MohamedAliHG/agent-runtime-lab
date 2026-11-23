@@ -7,7 +7,8 @@
   rejects right answers measures the check, not the agent (M6).
 - inputs_per_call reads each finished call's measured input tokens.
 - make_view builds what --keep and --cap ask for: nothing, either, or clear then cap.
-- trajectory lists every tool call with what came back: a size, an error, or nothing.
+- trajectory lists every tool call, with its arguments by name (an empty one shows
+  as ''), and what came back: a size, an error, or nothing.
 """
 
 import pytest
@@ -159,10 +160,21 @@ def test_trajectory_shows_each_call_and_what_came_back() -> None:
 
     assert trajectory(messages) == [
         "list_files() → 152 chars",
-        "read_file(reports/day1.log) → ERROR FileNotFoundError: no such file",
-        "read_file(reports/day-01.log) → 2,150 chars",
-        "read_file(reports/day-02.log) → no result",
+        "read_file(path='reports/day1.log') → ERROR FileNotFoundError: no such file",
+        "read_file(path='reports/day-01.log') → 2,150 chars",
+        "read_file(path='reports/day-02.log') → no result",
     ]
+
+
+def test_trajectory_shows_an_empty_argument_so_it_can_be_noticed() -> None:
+    """M8: list_files(path="") printed as list_files() hid what the model sent."""
+    listing = ToolCall(id="l1", name="list_files", arguments={"path": "", "recursive": False})
+    messages: list[Message] = [
+        AssistantMessage(tool_calls=(listing,)),
+        ToolResultMessage(call_id="l1", content="x" * 10, name="list_files"),
+    ]
+
+    assert trajectory(messages) == ["list_files(path='', recursive=False) → 10 chars"]
 
 
 def test_a_run_without_tool_calls_has_an_empty_trajectory() -> None:

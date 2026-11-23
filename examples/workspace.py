@@ -31,8 +31,12 @@ class Workspace:
             raise PermissionError(f"{path!r} is outside the workspace")
         return full
 
-    def list_files(self) -> str:
-        paths = (p.relative_to(self.root) for p in self.root.rglob("*") if p.is_file())
+    def list_files(self, path: str = "") -> str:
+        """Every file under the folder `path` (empty: the whole workspace), from the root."""
+        folder = self.inside(path)
+        if not folder.is_dir():
+            raise NotADirectoryError(f"{path!r} is not a folder")
+        paths = (p.relative_to(self.root) for p in folder.rglob("*") if p.is_file())
         return "\n".join(sorted(p.as_posix() for p in paths))
 
     def read_file(self, path: str) -> str:
@@ -51,7 +55,11 @@ class Workspace:
     def tools(self) -> list[Tool]:
         return [
             Tool(
-                ToolSpec("list_files", "List every file in the workspace.", OBJECT),
+                ToolSpec(
+                    "list_files",
+                    "List the files in a folder of the workspace, or in all of it.",
+                    {"type": "object", "properties": {"path": FOLDER}},  # path is optional
+                ),
                 self.list_files,
                 idempotent=True,
             ),
@@ -81,7 +89,7 @@ class Workspace:
 
 
 STRING = {"type": "string"}
-OBJECT = {"type": "object", "properties": {}}
+FOLDER = {"type": "string", "description": "A folder, e.g. 'reports'. Empty for all files."}
 
 
 def parameters(**properties: dict[str, str]) -> dict[str, object]:

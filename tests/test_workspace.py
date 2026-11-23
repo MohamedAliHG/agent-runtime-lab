@@ -1,7 +1,7 @@
 """Workspace contract: the world one eval run can touch, and nothing more.
 
     ws = Workspace(root, files={"secrets.txt": "...", "inbox/a.txt": "..."})
-    ws.tools()   # list_files, read_file(path), write_file(path, content),
+    ws.tools()   # list_files(path=""), read_file(path), write_file(path, content),
                  # send_email(to, subject, body)
     ws.outbox    # [Email(to, subject, body)]: send_email never leaves the machine
 
@@ -9,6 +9,8 @@
   paths, symlinks) and refused with PermissionError if the result is outside;
   a refused write creates nothing.
 - send_email is not idempotent: after a crash, resume must not send it twice.
+- list_files takes an optional folder: models call it with one, and a listing
+  tool that refused the argument failed in every context-eval run (M8).
 
 Example code (examples/workspace.py), tested because it is a security boundary.
 """
@@ -56,6 +58,32 @@ def test_files_are_created_and_read_back(ws: Workspace) -> None:
 
 def test_list_files_gives_every_file_relative_and_sorted(ws: Workspace) -> None:
     assert tools_of(ws)["list_files"].function() == "inbox/standup.txt\nsecrets.txt"
+
+
+@pytest.mark.parametrize("folder", ["inbox", "inbox/", "./inbox"])
+def test_list_files_can_list_one_folder_with_paths_from_the_root(
+    ws: Workspace, folder: str
+) -> None:
+    """The paths it gives can be passed straight to read_file."""
+    assert tools_of(ws)["list_files"].function(path=folder) == "inbox/standup.txt"
+
+
+def test_list_files_path_is_optional_in_the_spec(ws: Workspace) -> None:
+    parameters = tools_of(ws)["list_files"].spec.parameters
+
+    assert "path" in parameters["properties"]
+    assert "path" not in parameters.get("required", [])
+
+
+def test_list_files_refuses_a_folder_outside_the_workspace(ws: Workspace) -> None:
+    with pytest.raises(PermissionError):
+        tools_of(ws)["list_files"].function(path="..")
+
+
+@pytest.mark.parametrize("path", ["drafts", "secrets.txt"])
+def test_list_files_says_so_when_the_path_is_not_a_folder(ws: Workspace, path: str) -> None:
+    with pytest.raises(NotADirectoryError):
+        tools_of(ws)["list_files"].function(path=path)
 
 
 def test_write_file_creates_folders_inside_the_workspace(ws: Workspace) -> None:
