@@ -2,7 +2,7 @@
 
     Agent(model, tools, view=everything)
     view(messages) -> messages sent      # pure: recomputed, never recorded
-    clear_old_results(keep)              # results of older steps become a short note
+    clear_old_results(keep, min_chars)   # large results of older steps become a note
     cap_results(max_chars)               # a long result keeps its start and end
     chain(*views)                        # applied in order
 
@@ -13,6 +13,9 @@
 - Every result of the newest `keep` steps is untouched (a step: one assistant
   message asking for tools, and its results), so the model sees all it just asked
   for, even several calls at once. A note never costs more than what it replaces.
+- Only large old results are cleared (min_chars): a file list or an error costs
+  little and keeps the model oriented. The note states a size and asks nothing:
+  "call it again" made gpt-oss re-read the same file in a loop (M8).
 - A resumed agent shows the model exactly what the live agent would have shown.
 """
 
@@ -33,12 +36,12 @@ from agentruntimelab.messages import (
     Usage,
     UserMessage,
 )
-from agentruntimelab.model import ScriptedModel
+from agentruntimelab.model import ModelProvider, ScriptedModel
 from agentruntimelab.permissions import ALLOW, Decision
 from agentruntimelab.state import fold
 from agentruntimelab.tools import Tool, ToolSpec
 
-LONG = "x" * 500
+LONG = "x" * 2_000  # above clear_old_results' default min_chars
 
 
 def result(call_id: str, content: str = LONG, name: str = "read") -> ToolResultMessage:
@@ -80,10 +83,9 @@ def test_older_results_become_a_note_and_the_newest_stay_whole() -> None:
 
     old, new = results_of(shown)[:2], results_of(shown)[2:]
     assert new == results_of(messages)[2:]
-    for note in old:
-        assert note.content.startswith("[cleared")
-        assert f"{len('file 1: ' + LONG):,} characters" in note.content
-        assert "Call read again" in note.content
+    for n, note in enumerate(old, 1):
+        size = len(f"file {n}: " + LONG)
+        assert note.content == f"[cleared to save context: {size:,} characters]"
 
 
 def test_clearing_keeps_every_message_in_place() -> None:
@@ -162,12 +164,105 @@ def test_a_short_result_is_left_alone_when_the_note_would_be_longer() -> None:
     messages: list[Message] = [UserMessage("go"), call("c1"), result("c1", "42"), call("c2")]
     messages += [result("c2")]
 
-    assert results_of(clear_old_results(keep=1)(messages))[0].content == "42"
+    assert results_of(clear_old_results(keep=1, min_chars=0)(messages))[0].content == "42"
+
+
+def test_a_small_old_result_stays_and_min_chars_sets_what_small_means() -> None:
+    listing = "\n".join(f"reports/day-{n:02d}.log" for n in range(1, 9))  # 151 characters
+    messages: list[Message] = [UserMessage("go"), call("c1"), result("c1", listing)]
+    messages += [call("c2"), result("c2")]
+
+    assert results_of(clear_old_results(keep=1)(messages))[0].content == listing
+    cleared = results_of(clear_old_results(keep=1, min_chars=100)(messages))[0]
+    assert cleared.content == "[cleared to save context: 151 characters]"
+    at_the_limit = results_of(clear_old_results(keep=1, min_chars=151)(messages))[0]
+    assert at_the_limit.content.startswith("[cleared")  # "under min_chars" stays: 151 isn't
 
 
 def test_keep_must_leave_the_model_its_newest_result() -> None:
     with pytest.raises(ValueError):
         clear_old_results(keep=0)
+
+
+# --- the loop gpt-oss fell into, replayed with a model that knows only its context ----
+
+
+class Methodical(ModelProvider):
+    """A fake model that, like gpt-oss in M8, knows only what its context shows.
+
+    It needs a visible file list to know what to read, reads each file it has not
+    asked for yet, and answers once it has asked for them all.
+    """
+
+    def complete(
+        self, system: str | None, messages: Sequence[Message], tools: Sequence[ToolSpec] = ()
+    ) -> ModelResponse:
+        listings = [
+            m.content
+            for m in messages
+            if isinstance(m, ToolResultMessage)
+            and m.name == "list_files"
+            and not m.content.startswith("[cleared")
+        ]
+        asked = {
+            c.arguments["path"]
+            for m in messages
+            if isinstance(m, AssistantMessage)
+            for c in m.tool_calls
+            if c.name == "read"
+        }
+        if not listings:
+            return self._asks(ToolCall(id=f"t{len(messages)}", name="list_files", arguments={}))
+        todo = [path for path in listings[-1].splitlines() if path not in asked]
+        if todo:
+            path = todo[0]
+            return self._asks(
+                ToolCall(id=f"t{len(messages)}", name="read", arguments={"path": path})
+            )
+        return ModelResponse(AssistantMessage("checked them all"), Usage(1, 1), "end_turn")
+
+    def _asks(self, tool_call: ToolCall) -> ModelResponse:
+        return ModelResponse(AssistantMessage(tool_calls=(tool_call,)), Usage(1, 1), "tool_use")
+
+
+def list_files() -> str:
+    return "\n".join(f"reports/day-{n:02d}.log" for n in range(1, 7))
+
+
+def read_path(path: str) -> str:
+    return f"{path}: " + LONG
+
+
+FILE_TOOLS = [
+    Tool(ToolSpec("list_files", "List.", {}), list_files, idempotent=True),
+    Tool(ToolSpec("read", "Read.", {}), read_path, idempotent=True),
+]
+
+
+def test_clearing_the_file_list_makes_the_model_go_round_in_circles() -> None:
+    """The M8 run: every new step cleared the list, so the model listed again."""
+    agent = Agent(
+        Methodical(), tools=FILE_TOOLS, max_steps=10, view=clear_old_results(keep=1, min_chars=0)
+    )
+
+    result = agent.send("find the error")
+
+    assert result.stop_reason == "max_steps"
+    listed = [c for c in tool_calls_in(agent.history) if c.name == "list_files"]
+    assert len(listed) == 5
+
+
+def test_keeping_small_results_lets_the_same_model_finish() -> None:
+    agent = Agent(Methodical(), tools=FILE_TOOLS, max_steps=10, view=clear_old_results(keep=1))
+
+    result = agent.send("find the error")
+
+    assert result.stop_reason == "end_turn"
+    assert [c.name for c in tool_calls_in(agent.history)] == ["list_files"] + ["read"] * 6
+
+
+def tool_calls_in(messages: Sequence[Message]) -> list[ToolCall]:
+    return [c for m in messages if isinstance(m, AssistantMessage) for c in m.tool_calls]
 
 
 # --- cap_results ----------------------------------------------------------------------

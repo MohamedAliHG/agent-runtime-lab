@@ -17,11 +17,13 @@ def everything(messages: Sequence[Message]) -> list[Message]:
     return list(messages)
 
 
-def clear_old_results(keep: int = 3) -> View:
-    """Keep every result of the newest `keep` steps; older results become a short note.
+def clear_old_results(keep: int = 3, min_chars: int = 1_000) -> View:
+    """Keep every result of the newest `keep` steps; older large results become a note.
 
     A step is one assistant message asking for tools, with its results: the model
-    always sees everything it just asked for, even several calls at once.
+    always sees everything it just asked for, even several calls at once. Results
+    under `min_chars` stay: a file list or an error costs little and keeps the
+    model oriented.
     """
     if keep < 1:
         raise ValueError("keep must be at least 1: the model must see the results it asked for")
@@ -33,18 +35,15 @@ def clear_old_results(keep: int = 3) -> View:
         if len(steps) <= keep:
             return list(messages)
         newest = steps[-keep]  # where the oldest step we keep begins
-        return [_cleared(m) if i < newest else m for i, m in enumerate(messages)]
+        return [_cleared(m, min_chars) if i < newest else m for i, m in enumerate(messages)]
 
     return view
 
 
-def _cleared(message: Message) -> Message:
-    if not isinstance(message, ToolResultMessage):
+def _cleared(message: Message, min_chars: int) -> Message:
+    if not isinstance(message, ToolResultMessage) or len(message.content) < min_chars:
         return message
-    note = (
-        f"[cleared to save context: {len(message.content):,} characters. "
-        f"Call {message.name} again if you need it.]"
-    )
+    note = f"[cleared to save context: {len(message.content):,} characters]"  # asks nothing
     if len(note) >= len(message.content):
         return message  # the note would cost more than the result
     return replace(message, content=note)
