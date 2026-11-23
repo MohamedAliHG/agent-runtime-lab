@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from agentruntimelab.context import View, everything
 from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
     Event,
@@ -63,6 +64,7 @@ class Agent:
         sleep: Callable[[float], None] = time.sleep,
         policy: Policy = allow_all,
         approver: Approver | None = None,
+        view: View = everything,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -87,6 +89,7 @@ class Agent:
         self._sleep = sleep
         self._policy = policy
         self._approver = approver
+        self._view = view
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -157,7 +160,8 @@ class Agent:
             elif state.step >= self._max_steps:
                 return self._result("", "max_steps")
             else:
-                self._call_model(state.step + 1, [*state.history, *state.pending])
+                shown = self._view([*state.history, *state.pending])  # the record stays whole
+                self._call_model(state.step + 1, shown)
 
     def _call_model(self, step: int, messages: list[Message]) -> None:
         """Call the model for this step, again after failures the policy says may pass."""
