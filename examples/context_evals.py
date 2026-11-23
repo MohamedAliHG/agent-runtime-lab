@@ -4,6 +4,7 @@ Usage:
     export GROQ_API_KEY=...
     uv run python examples/context_evals.py --repeats 3              # the growth
     uv run python examples/context_evals.py --lines 400 --stuck      # the hard limit
+    uv run python examples/context_evals.py --keep 1 --cap 4000      # with a view
 
 The agent searches eight days of logs for one error. Each run prints the input
 tokens of every model call: watch them grow as the files pile up in the history.
@@ -22,11 +23,13 @@ from evals import print_run, print_summary, short
 from workspace import Workspace
 
 from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.context import View, cap_results, chain, clear_old_results
 from agentruntimelab.evals import RunResult, Task, run_suite, summarize
 from agentruntimelab.events import Event, ModelCallFinished
-from agentruntimelab.messages import Message
+from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage
 from agentruntimelab.model import ModelError, RetryPolicy
 from agentruntimelab.providers.groq import GroqProvider
+from agentruntimelab.state import fold
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 SYSTEM_PROMPT = "You are an on-call assistant. You can read the files in the workspace."
@@ -80,6 +83,36 @@ def characters(messages: Sequence[Message]) -> int:
     return sum(len(message.content) for message in messages)
 
 
+def trajectory(messages: Sequence[Message]) -> list[str]:
+    """Each tool call and what came back, from the full record: why a run went wrong."""
+    results = {m.call_id: m for m in messages if isinstance(m, ToolResultMessage)}
+    lines = []
+    for message in messages:
+        if not isinstance(message, AssistantMessage):
+            continue
+        for call in message.tool_calls:
+            arguments = ", ".join(str(value) for value in call.arguments.values())
+            result = results.get(call.id)
+            if result is None:
+                outcome = "no result"
+            elif result.is_error:
+                outcome = f"ERROR {short(result.content, 50)}"
+            else:
+                outcome = f"{len(result.content):,} chars"
+            lines.append(f"{call.name}({arguments}) → {outcome}")
+    return lines
+
+
+def make_view(keep: int | None, cap: int | None) -> View:
+    """Clear old results first, then cap: a note keeps the size the tool really returned."""
+    views = []
+    if keep is not None:
+        views.append(clear_old_results(keep))
+    if cap is not None:
+        views.append(cap_results(cap))
+    return chain(*views)
+
+
 def show_stuck_session(agent: Agent) -> None:
     """One agent, two turns: does a trivial question still work after the big task?"""
     for text in [TASK.prompt, "Forget the reports. What is 2 + 2?"]:
@@ -97,7 +130,14 @@ def main() -> None:
     parser.add_argument("--lines", type=int, default=30, help="lines per file (default 30)")
     parser.add_argument("--model", default=os.environ.get("GROQ_MODEL", DEFAULT_MODEL))
     parser.add_argument("--stuck", action="store_true", help="one agent, two turns, no suite")
+    parser.add_argument("--keep", type=int, help="full tool results only for the newest N steps")
+    parser.add_argument("--cap", type=int, help="cut any tool result to N characters")
     args = parser.parse_args()
+
+    try:
+        view = make_view(args.keep, args.cap)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
@@ -105,7 +145,8 @@ def main() -> None:
     provider = GroqProvider(api_key=api_key, model=args.model)
     files = reports(args.lines)
     size = sum(len(content) for content in files.values())
-    print(f"{DAYS} files of {args.lines} lines, {size:,} characters in all\n")
+    print(f"{DAYS} files of {args.lines} lines, {size:,} characters in all")
+    print(f"view: results of {args.keep or 'all'} newest steps, cap {args.cap or 'none'}\n")
 
     with TemporaryDirectory(prefix="context-evals-") as base:
 
@@ -118,6 +159,7 @@ def main() -> None:
                 tools=tools,
                 max_steps=15,
                 retry=RetryPolicy(max_attempts=6, max_delay=60.0),  # free tier: 8,000 TPM
+                view=view,
             )
 
         if args.stuck:
@@ -129,6 +171,9 @@ def main() -> None:
                 print_run(number, run)
                 sizes = inputs_per_call(run.events)
                 print(f"      in per call: {' → '.join(f'{n:,}' for n in sizes)}")
+                if run.outcome != "pass":  # the record, folded from the log, even after an error
+                    for line in trajectory(fold(run.events).history):
+                        print(f"        {line}")
                 if run.error is not None:
                     print(f"      {run.error}")
                 runs.append(run)

@@ -6,14 +6,32 @@
   date, 2:32 PM, gpt-oss's U+2011 hyphen), and nothing else: a check that
   rejects right answers measures the check, not the agent (M6).
 - inputs_per_call reads each finished call's measured input tokens.
+- make_view builds what --keep and --cap ask for: nothing, either, or clear then cap.
+- trajectory lists every tool call with what came back: a size, an error, or nothing.
 """
 
 import pytest
-from context_evals import INCIDENT, inputs_per_call, names_the_incident, reports
+from context_evals import (
+    INCIDENT,
+    inputs_per_call,
+    make_view,
+    names_the_incident,
+    reports,
+    trajectory,
+)
 
 from agentruntimelab.agent import TurnResult
+from agentruntimelab.context import cap_results, clear_old_results
 from agentruntimelab.events import Event, ModelCallFailed, ModelCallFinished, ModelCallStarted
-from agentruntimelab.messages import AssistantMessage, ModelResponse, Usage
+from agentruntimelab.messages import (
+    AssistantMessage,
+    Message,
+    ModelResponse,
+    ToolCall,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
 
 
 def answer(text: str) -> TurnResult:
@@ -98,3 +116,54 @@ def test_inputs_per_call_reads_finished_calls_only() -> None:
     ]
 
     assert inputs_per_call(events) == [500, 1800]
+
+
+def three_reads() -> list[Message]:
+    messages: list[Message] = [UserMessage("go")]
+    for n in range(1, 4):
+        call = ToolCall(id=f"r{n}", name="read_file", arguments={"path": f"day-{n}"})
+        messages.append(AssistantMessage(tool_calls=(call,)))
+        messages.append(ToolResultMessage(call_id=f"r{n}", content=f"{n}" * 300, name="read_file"))
+    return messages
+
+
+def test_without_flags_the_view_shows_everything() -> None:
+    assert make_view(None, None)(three_reads()) == three_reads()
+
+
+def test_the_flags_build_clear_then_cap() -> None:
+    messages = three_reads()
+
+    assert make_view(1, None)(messages) == clear_old_results(1)(messages)
+    assert make_view(None, 100)(messages) == cap_results(100)(messages)
+    assert make_view(1, 100)(messages) == cap_results(100)(clear_old_results(1)(messages))
+
+
+def test_trajectory_shows_each_call_and_what_came_back() -> None:
+    listing = ToolCall(id="l1", name="list_files", arguments={})
+    wrong = ToolCall(id="r1", name="read_file", arguments={"path": "reports/day1.log"})
+    right = ToolCall(id="r2", name="read_file", arguments={"path": "reports/day-01.log"})
+    pending = ToolCall(id="r3", name="read_file", arguments={"path": "reports/day-02.log"})
+    messages: list[Message] = [
+        UserMessage("go"),
+        AssistantMessage(tool_calls=(listing,)),
+        ToolResultMessage(call_id="l1", content="a" * 152, name="list_files"),
+        AssistantMessage(tool_calls=(wrong, right)),
+        ToolResultMessage(
+            call_id="r1", content="FileNotFoundError: no such file", name="read_file", is_error=True
+        ),
+        ToolResultMessage(call_id="r2", content="b" * 2_150, name="read_file"),
+        AssistantMessage(tool_calls=(pending,)),
+        AssistantMessage(""),
+    ]
+
+    assert trajectory(messages) == [
+        "list_files() → 152 chars",
+        "read_file(reports/day1.log) → ERROR FileNotFoundError: no such file",
+        "read_file(reports/day-01.log) → 2,150 chars",
+        "read_file(reports/day-02.log) → no result",
+    ]
+
+
+def test_a_run_without_tool_calls_has_an_empty_trajectory() -> None:
+    assert trajectory([UserMessage("go"), AssistantMessage("I don't know.")]) == []
