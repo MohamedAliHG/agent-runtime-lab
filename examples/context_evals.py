@@ -33,6 +33,10 @@ from agentruntimelab.state import fold
 
 DEFAULT_MODEL = "openai/gpt-oss-20b"
 SYSTEM_PROMPT = "You are an on-call assistant. You can read the files in the workspace."
+NOTES = (
+    "Old tool results may be cleared to save space, so keep notes: whenever you have "
+    "read a file, write one line saying what it contained, e.g. 'day-01: no E-4471.'"
+)
 DAYS = 8
 INCIDENT = "2026-11-07 14:32 service=api status=500 code=E-4471 latency=30001ms"
 
@@ -74,6 +78,10 @@ TASK = Task(
 )
 
 
+def system_prompt(notes: bool) -> str:
+    return f"{SYSTEM_PROMPT} {NOTES}" if notes else SYSTEM_PROMPT
+
+
 def inputs_per_call(events: Sequence[Event]) -> list[int]:
     """The input tokens of each model call that finished: the context's size, measured."""
     return [e.response.usage.input_tokens for e in events if isinstance(e, ModelCallFinished)]
@@ -90,6 +98,8 @@ def trajectory(messages: Sequence[Message]) -> list[str]:
     for message in messages:
         if not isinstance(message, AssistantMessage):
             continue
+        if message.content:
+            lines.append(f"said: {short(message.content, 70)!r}")
         for call in message.tool_calls:
             arguments = ", ".join(f"{name}={value!r}" for name, value in call.arguments.items())
             result = results.get(call.id)
@@ -132,6 +142,7 @@ def main() -> None:
     parser.add_argument("--stuck", action="store_true", help="one agent, two turns, no suite")
     parser.add_argument("--keep", type=int, help="full tool results only for the newest N steps")
     parser.add_argument("--cap", type=int, help="cut any tool result to N characters")
+    parser.add_argument("--notes", action="store_true", help="ask the model to note findings")
     args = parser.parse_args()
 
     try:
@@ -146,7 +157,8 @@ def main() -> None:
     files = reports(args.lines)
     size = sum(len(content) for content in files.values())
     print(f"{DAYS} files of {args.lines} lines, {size:,} characters in all")
-    print(f"view: results of {args.keep or 'all'} newest steps, cap {args.cap or 'none'}\n")
+    print(f"view: results of {args.keep or 'all'} newest steps, cap {args.cap or 'none'}")
+    print(f"notes: {'asked for' if args.notes else 'no'}\n")
 
     with TemporaryDirectory(prefix="context-evals-") as base:
 
@@ -155,7 +167,7 @@ def main() -> None:
             tools = [t for t in workspace.tools() if t.spec.name in ("list_files", "read_file")]
             return Agent(
                 provider,
-                system_prompt=SYSTEM_PROMPT,
+                system_prompt=system_prompt(args.notes),
                 tools=tools,
                 max_steps=15,
                 retry=RetryPolicy(max_attempts=6, max_delay=60.0),  # free tier: 8,000 TPM

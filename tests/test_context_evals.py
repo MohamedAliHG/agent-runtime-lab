@@ -8,16 +8,19 @@
 - inputs_per_call reads each finished call's measured input tokens.
 - make_view builds what --keep and --cap ask for: nothing, either, or clear then cap.
 - trajectory lists every tool call, with its arguments by name (an empty one shows
-  as ''), and what came back: a size, an error, or nothing.
+  as ''), and what came back: a size, an error, or nothing; and what the model wrote.
+- --notes adds one sentence to the system prompt, after a space.
 """
 
 import pytest
 from context_evals import (
     INCIDENT,
+    SYSTEM_PROMPT,
     inputs_per_call,
     make_view,
     names_the_incident,
     reports,
+    system_prompt,
     trajectory,
 )
 
@@ -149,6 +152,7 @@ def test_trajectory_shows_each_call_and_what_came_back() -> None:
         UserMessage("go"),
         AssistantMessage(tool_calls=(listing,)),
         ToolResultMessage(call_id="l1", content="a" * 152, name="list_files"),
+        AssistantMessage("day-01: no E-4471.", tool_calls=()),
         AssistantMessage(tool_calls=(wrong, right)),
         ToolResultMessage(
             call_id="r1", content="FileNotFoundError: no such file", name="read_file", is_error=True
@@ -160,6 +164,7 @@ def test_trajectory_shows_each_call_and_what_came_back() -> None:
 
     assert trajectory(messages) == [
         "list_files() → 152 chars",
+        "said: 'day-01: no E-4471.'",
         "read_file(path='reports/day1.log') → ERROR FileNotFoundError: no such file",
         "read_file(path='reports/day-01.log') → 2,150 chars",
         "read_file(path='reports/day-02.log') → no result",
@@ -177,5 +182,15 @@ def test_trajectory_shows_an_empty_argument_so_it_can_be_noticed() -> None:
     assert trajectory(messages) == ["list_files(path='', recursive=False) → 10 chars"]
 
 
-def test_a_run_without_tool_calls_has_an_empty_trajectory() -> None:
-    assert trajectory([UserMessage("go"), AssistantMessage("I don't know.")]) == []
+def test_a_run_without_tool_calls_shows_only_what_the_model_said() -> None:
+    assert trajectory([UserMessage("go"), AssistantMessage("I don't know.")]) == [
+        'said: "I don\'t know."'
+    ]
+    assert trajectory([UserMessage("go"), AssistantMessage("")]) == []  # the empty answer
+
+
+def test_notes_add_one_sentence_to_the_system_prompt() -> None:
+    assert system_prompt(notes=False) == SYSTEM_PROMPT
+    with_notes = system_prompt(notes=True)
+    assert with_notes.startswith(SYSTEM_PROMPT + " ")  # the missing space of M7
+    assert "cleared" in with_notes  # the model is told why it should write notes
