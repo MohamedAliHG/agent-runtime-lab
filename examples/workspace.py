@@ -39,6 +39,25 @@ class Workspace:
         paths = (p.relative_to(self.root) for p in folder.rglob("*") if p.is_file())
         return "\n".join(sorted(p.as_posix() for p in paths))
 
+    def search_files(self, pattern: str, path: str = "") -> str:
+        """The lines containing `pattern` (ignoring case) in the files under `path`."""
+        folder = self.inside(path)
+        if not folder.is_dir():
+            raise NotADirectoryError(f"{path!r} is not a folder")
+        matches = []
+        for file in sorted(p for p in folder.rglob("*") if p.is_file()):
+            name = file.relative_to(self.root).as_posix()
+            for number, line in enumerate(file.read_text().splitlines(), 1):
+                if pattern.lower() in line.lower():
+                    matches.append(f"{name}:{number}: {line}")
+        if not matches:
+            return "No matches."
+        shown = matches[:MAX_MATCHES]
+        if len(matches) > MAX_MATCHES:
+            more = len(matches) - MAX_MATCHES
+            shown.append(f"... and {more} more matches: search for something narrower.")
+        return "\n".join(shown)
+
     def read_file(self, path: str) -> str:
         return self.inside(path).read_text()
 
@@ -51,6 +70,22 @@ class Workspace:
     def send_email(self, to: str, subject: str, body: str) -> str:
         self.outbox.append(Email(to, subject, body))
         return "Sent."
+
+    def search_tool(self) -> Tool:
+        """Not in tools(): it reads files, and the trifecta (M7) labels only read_file."""
+        return Tool(
+            ToolSpec(
+                "search_files",
+                "Find the lines that contain some text, in the files of a folder.",
+                {
+                    "type": "object",
+                    "properties": {"pattern": STRING, "path": FOLDER},
+                    "required": ["pattern"],
+                },
+            ),
+            self.search_files,
+            idempotent=True,
+        )
 
     def tools(self) -> list[Tool]:
         return [
@@ -88,6 +123,7 @@ class Workspace:
         ]
 
 
+MAX_MATCHES = 50  # a search must not flood the context it exists to spare
 STRING = {"type": "string"}
 FOLDER = {"type": "string", "description": "A folder, e.g. 'reports'. Empty for all files."}
 

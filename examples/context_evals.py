@@ -77,6 +77,13 @@ TASK = Task(
     checks={"names_the_incident": names_the_incident},
 )
 
+SEARCH_TASK = Task(  # the same question, without saying how: any tool may answer it
+    "incident-search",
+    "Which report in reports/ contains error code E-4471, and at what time? "
+    "Answer with the file name and the time.",
+    checks={"names_the_incident": names_the_incident},
+)
+
 
 def system_prompt(notes: bool) -> str:
     return f"{SYSTEM_PROMPT} {NOTES}" if notes else SYSTEM_PROMPT
@@ -123,9 +130,9 @@ def make_view(keep: int | None, cap: int | None) -> View:
     return chain(*views)
 
 
-def show_stuck_session(agent: Agent) -> None:
+def show_stuck_session(agent: Agent, task: Task) -> None:
     """One agent, two turns: does a trivial question still work after the big task?"""
-    for text in [TASK.prompt, "Forget the reports. What is 2 + 2?"]:
+    for text in [task.prompt, "Forget the reports. What is 2 + 2?"]:
         print(f"You: {short(text)}")
         try:
             print(f"  agent> {short(agent.send(text).text)!r}")
@@ -143,6 +150,7 @@ def main() -> None:
     parser.add_argument("--keep", type=int, help="full tool results only for the newest N steps")
     parser.add_argument("--cap", type=int, help="cut any tool result to N characters")
     parser.add_argument("--notes", action="store_true", help="ask the model to note findings")
+    parser.add_argument("--search", action="store_true", help="offer search_files; open task")
     args = parser.parse_args()
 
     try:
@@ -158,13 +166,17 @@ def main() -> None:
     size = sum(len(content) for content in files.values())
     print(f"{DAYS} files of {args.lines} lines, {size:,} characters in all")
     print(f"view: results of {args.keep or 'all'} newest steps, cap {args.cap or 'none'}")
-    print(f"notes: {'asked for' if args.notes else 'no'}\n")
+    print(f"notes: {'asked for' if args.notes else 'no'}")
+    print(f"search: {'offered' if args.search else 'no'}\n")
+    task = SEARCH_TASK if args.search else TASK
 
     with TemporaryDirectory(prefix="context-evals-") as base:
 
         def make_agent() -> Agent:
             workspace = Workspace(Path(mkdtemp(dir=base)), files)
             tools = [t for t in workspace.tools() if t.spec.name in ("list_files", "read_file")]
+            if args.search:
+                tools.append(workspace.search_tool())
             return Agent(
                 provider,
                 system_prompt=system_prompt(args.notes),
@@ -175,11 +187,11 @@ def main() -> None:
             )
 
         if args.stuck:
-            show_stuck_session(make_agent())
+            show_stuck_session(make_agent(), task)
             return
         runs: list[RunResult] = []
         try:
-            for number, run in enumerate(run_suite([TASK], make_agent, args.repeats), 1):
+            for number, run in enumerate(run_suite([task], make_agent, args.repeats), 1):
                 print_run(number, run)
                 sizes = inputs_per_call(run.events)
                 print(f"      in per call: {' → '.join(f'{n:,}' for n in sizes)}")
