@@ -7,9 +7,21 @@ a pure function of the messages, so it is recomputed, never recorded.
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 
-from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage
+from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
+from agentruntimelab.state import AgentState
 
 View = Callable[[Sequence[Message]], list[Message]]
+SUMMARY_INTRO = "[A summary of the earlier conversation, written to save context]"
+
+
+def compacted(state: AgentState) -> list[Message]:
+    """The record as the model is shown it: a summary in place of what it covers."""
+    if state.summary is None:
+        return [*state.history, *state.pending]
+    shown: list[Message] = [UserMessage(f"{SUMMARY_INTRO}\n{state.summary}")]
+    if state.turn is not None and state.turn_start < state.summarized:
+        shown.append(state.turn)  # the instruction being carried out, word for word
+    return [*shown, *state.history[state.summarized :], *state.pending]
 
 
 def everything(messages: Sequence[Message]) -> list[Message]:

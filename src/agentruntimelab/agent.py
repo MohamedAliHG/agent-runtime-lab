@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from agentruntimelab.context import View, everything
+from agentruntimelab.context import View, compacted, everything
 from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
     Event,
@@ -160,7 +160,7 @@ class Agent:
             elif state.step >= self._max_steps:
                 return self._result("", "max_steps")
             else:
-                shown = self._view([*state.history, *state.pending])  # the record stays whole
+                shown = self._view(compacted(state))  # the record stays whole
                 self._call_model(state.step + 1, shown)
 
     def _call_model(self, step: int, messages: list[Message]) -> None:

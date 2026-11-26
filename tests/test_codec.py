@@ -15,6 +15,8 @@ import pytest
 
 from agentruntimelab.codec import decode_entry, encode_entry
 from agentruntimelab.events import (
+    CompactionStarted,
+    ContextCompacted,
     Event,
     LoggedEvent,
     ModelCallFailed,
@@ -69,6 +71,8 @@ EVERY_KIND: list[Event] = [
     ToolCallStarted(CALL),
     ToolCallDenied(CALL, "multiplying is not allowed today"),
     ToolCallApproved(CALL),
+    CompactionStarted(through=4),
+    ContextCompacted(through=4, summary="Day 1: fine.\nLeft: day 2.", usage=Usage(120, 40)),
     ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="7.0")),
     ToolCallFinished(
         ToolResultMessage(call_id="c2", name="read", content="FileNotFoundError: x", is_error=True)
