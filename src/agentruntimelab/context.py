@@ -5,13 +5,72 @@ a pure function of the messages, so it is recomputed, never recorded.
 """
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
 from agentruntimelab.state import AgentState
 
 View = Callable[[Sequence[Message]], list[Message]]
 SUMMARY_INTRO = "[A summary of the earlier conversation, written to save context]"
+SUMMARY_SYSTEM = "You summarize an agent's work so far, so that it can go on with less context."
+SUMMARY_PROMPT = (
+    "Summarise the work below for the agent that will continue it: the task, every fact "
+    "found (file names, numbers, times), what has been ruled out, and what is left to do. "
+    "Keep every fact from an earlier summary. Write only the summary."
+)
+
+
+@dataclass(frozen=True)
+class Compaction:
+    """When to summarise: once a request measured more than `threshold` input tokens."""
+
+    threshold: int
+    keep: int = 2  # the newest steps word for word
+
+    def __post_init__(self) -> None:
+        if self.threshold < 1 or self.keep < 1:
+            raise ValueError("threshold and keep must be at least 1")
+
+    def due(self, state: AgentState) -> int | None:
+        """How far to summarize (history[:through]) if it's time to; None if not."""
+        if state.last_input_tokens <= self.threshold:
+            return None
+        steps = [
+            i
+            for i, m in enumerate(state.history)
+            if isinstance(m, AssistantMessage) and m.tool_calls
+        ]
+        if len(steps) <= self.keep:
+            return None
+        through = steps[-self.keep]  # where the oldest step we keep begins
+        return through if through > state.summarized else None
+
+
+def summary_request(state: AgentState, through: int) -> list[Message]:
+    """One message asking for a summary of history[:through], carrying any earlier one."""
+    parts = [SUMMARY_PROMPT]
+    if state.summary is not None:
+        parts.append(f"{SUMMARY_INTRO}\n{state.summary}")
+    parts.append(transcript(state.history[state.summarized : through]))
+    return [UserMessage("\n\n".join(parts))]
+
+
+def transcript(messages: Sequence[Message]) -> str:
+    """Messages as plain text: any provider takes it, and it offers no tool to call."""
+    lines = []
+    for message in messages:
+        match message:
+            case UserMessage(content=text):
+                lines.append(f"[user] {text}")
+            case AssistantMessage(content=text, tool_calls=calls):
+                if text:
+                    lines.append(f"[assistant] {text}")
+                for call in calls:
+                    arguments = ", ".join(f"{k}={v!r}" for k, v in call.arguments.items())
+                    lines.append(f"[assistant calls] {call.name}({arguments})")
+            case ToolResultMessage(name=name, content=text, is_error=is_error):
+                lines.append(f"[{name} {'error' if is_error else 'result'}] {text}")
+    return "\n".join(lines)
 
 
 def compacted(state: AgentState) -> list[Message]:

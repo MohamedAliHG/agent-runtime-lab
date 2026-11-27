@@ -4,9 +4,19 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from agentruntimelab.context import View, compacted, everything
+from agentruntimelab.context import (
+    SUMMARY_SYSTEM,
+    Compaction,
+    View,
+    compacted,
+    everything,
+    summary_request,
+)
 from agentruntimelab.event_log import EventLog
 from agentruntimelab.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     Event,
     ModelCallFailed,
     ModelCallFinished,
@@ -23,6 +33,7 @@ from agentruntimelab.events import (
 )
 from agentruntimelab.messages import (
     Message,
+    ModelResponse,
     ToolCall,
     ToolResultMessage,
     TurnStopReason,
@@ -31,7 +42,7 @@ from agentruntimelab.messages import (
 )
 from agentruntimelab.model import DEFAULT_RETRY, ModelError, ModelProvider, RetryPolicy
 from agentruntimelab.permissions import Approver, Policy, allow_all
-from agentruntimelab.state import apply, fold
+from agentruntimelab.state import AgentState, apply, fold
 from agentruntimelab.tools import Tool, execute_tool_call
 
 
@@ -65,6 +76,7 @@ class Agent:
         policy: Policy = allow_all,
         approver: Approver | None = None,
         view: View = everything,
+        compaction: Compaction | None = None,
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -90,6 +102,7 @@ class Agent:
         self._policy = policy
         self._approver = approver
         self._view = view
+        self._compaction = compaction
 
     @property
     def history(self) -> tuple[Message, ...]:
@@ -159,27 +172,55 @@ class Agent:
                 return self._result(answer.message.content, stop)
             elif state.step >= self._max_steps:
                 return self._result("", "max_steps")
+            elif (through := self._compaction_due(state)) is not None:
+                self._compact(through)
             else:
                 shown = self._view(compacted(state))  # the record stays whole
                 self._call_model(state.step + 1, shown)
 
     def _call_model(self, step: int, messages: list[Message]) -> None:
         """Call the model for this step, again after failures the policy says may pass."""
-        attempt = 1
+        response = self._attempts(
+            ModelCallStarted(step=step),
+            lambda: self._model.complete(self._system_prompt, messages, self._tool_spec),
+            lambda exc: _failed(step, exc),
+        )
+        self._record(ModelCallFinished(step=step, response=response))
+
+    def _compaction_due(self, state: AgentState) -> int | None:
+        return None if self._compaction is None else self._compaction.due(state)
+
+    def _compact(self, through: int) -> None:
+        """Ask for a summary of history[:through] and record it: it stands in from now on."""
+        request = summary_request(self._state, through)
+
+        def summarise() -> ModelResponse:
+            response = self._model.complete(SUMMARY_SYSTEM, request, ())
+            if not response.message.content.strip():
+                raise ModelError("the model wrote an empty summary", retryable=True)
+            return response
+
+        response = self._attempts(
+            CompactionStarted(through), summarise, lambda exc: _compaction_failed(through, exc)
+        )
+        self._record(ContextCompacted(through, response.message.content, response.usage))
+
+    def _attempts[R](
+        self, start: Event, attempt: Callable[[], R], failed: Callable[[Exception], Event]
+    ) -> R:
+        """Record start, try; on failure record it, and again while the retry policy allows."""
+        number = 1
         while True:
-            self._record(ModelCallStarted(step=step))
+            self._record(start)
             try:
-                response = self._model.complete(self._system_prompt, messages, self._tool_spec)
+                return attempt()
             except Exception as exc:
-                self._record(_failed(step, exc))
-                wait = self._retry.delay(exc, attempt) if isinstance(exc, ModelError) else None
+                self._record(failed(exc))
+                wait = self._retry.delay(exc, number) if isinstance(exc, ModelError) else None
                 if wait is None:
                     raise
                 self._sleep(wait)
-                attempt += 1
-                continue
-            self._record(ModelCallFinished(step=step, response=response))
-            return
+                number += 1
 
     def _run_tool(self, call: ToolCall) -> None:
         """Run the call if the policy (or the person it asks) allows it; else deny it."""
@@ -216,6 +257,15 @@ class Agent:
     def _result(self, text: str, stop_reason: TurnStopReason) -> TurnResult:
         state = self._state
         return TurnResult(text, stop_reason, state.turn_usage, state.history[state.turn_start :])
+
+
+def _compaction_failed(through: int, exc: Exception) -> CompactionFailed:
+    """A failed summary call as plain data, like _failed."""
+    if not isinstance(exc, ModelError):
+        return CompactionFailed(through, type(exc).__name__, str(exc))
+    return CompactionFailed(
+        through, type(exc).__name__, str(exc), exc.status_code, exc.retryable, exc.retry_after
+    )
 
 
 def _failed(step: int, exc: Exception) -> ModelCallFailed:

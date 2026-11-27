@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from agentruntimelab.events import (
+    CompactionFailed,
     CompactionStarted,
     ContextCompacted,
     Event,
@@ -43,6 +44,7 @@ class AgentState:
     usage: Usage = Usage()
     summary: str | None = None  # stands in for history[:summarized] in what the model sees
     summarized: int = 0
+    last_input_tokens: int = 0  # the last request's measured size; 0 after a compaction
     # The open turn: everything the loop needs to continue it, so that a new
     # process can pick it up after a crash. All reset when the turn ends.
     turn: UserMessage | None = None  # the message that started it
@@ -72,6 +74,7 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 step=step,
                 usage=state.usage + response.usage,
                 turn_usage=state.turn_usage + response.usage,
+                last_input_tokens=response.usage.input_tokens,
             )
             reply = response.message
             if not reply.tool_calls:
@@ -97,6 +100,7 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 summarized=through,
                 usage=state.usage + usage,
                 turn_usage=state.turn_usage + usage,
+                last_input_tokens=0,  # the next request will be measured afresh
             )
         case TurnFinished() | TurnFailed():
             return AgentState(
@@ -105,11 +109,12 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 usage=state.usage,
                 summary=state.summary,
                 summarized=state.summarized,
+                last_input_tokens=state.last_input_tokens,
             )
-    # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved, CompactionStarted:
-    # facts for the record. Until a model call finishes, it's as if it never happened:
-    # it produced nothing. An approval lets the call start; only its start and result
-    # change state. A summary changes state only once it exists.
+    # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved, CompactionStarted,
+    # CompactionFailed: facts for the record. Until a model call finishes, it's as if it
+    # never happened: it produced nothing. An approval lets the call start; only its
+    # start and result change state. A summary changes state only once it exists.
     return state
 
 
@@ -143,7 +148,7 @@ def _check(state: AgentState, event: Event) -> None:
             raise ValueError("TurnStarted while another turn is open")
     elif not state.in_turn:
         raise ValueError(f"{name} outside a turn")
-    elif isinstance(event, CompactionStarted | ContextCompacted):
+    elif isinstance(event, CompactionStarted | ContextCompacted | CompactionFailed):
         _check_compaction(state, event)
     elif isinstance(event, ModelCallStarted | ModelCallFinished | ModelCallFailed):
         if state.calls_left:
@@ -162,7 +167,9 @@ def _check(state: AgentState, event: Event) -> None:
         raise ValueError(f"ToolCallFinished for {event.result.call_id!r}, which isn't running")
 
 
-def _check_compaction(state: AgentState, event: CompactionStarted | ContextCompacted) -> None:
+def _check_compaction(
+    state: AgentState, event: CompactionStarted | ContextCompacted | CompactionFailed
+) -> None:
     name, through = type(event).__name__, event.through
     if state.calls_left:
         raise ValueError(f"{name} while tool calls are still to run")

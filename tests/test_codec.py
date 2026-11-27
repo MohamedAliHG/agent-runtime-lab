@@ -15,6 +15,7 @@ import pytest
 
 from agentruntimelab.codec import decode_entry, encode_entry
 from agentruntimelab.events import (
+    CompactionFailed,
     CompactionStarted,
     ContextCompacted,
     Event,
@@ -72,6 +73,7 @@ EVERY_KIND: list[Event] = [
     ToolCallDenied(CALL, "multiplying is not allowed today"),
     ToolCallApproved(CALL),
     CompactionStarted(through=4),
+    CompactionFailed(4, "ModelError", "empty summary", None, True, None),
     ContextCompacted(through=4, summary="Day 1: fine.\nLeft: day 2.", usage=Usage(120, 40)),
     ToolCallFinished(ToolResultMessage(call_id="c1", name="multiply", content="7.0")),
     ToolCallFinished(

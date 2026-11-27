@@ -329,11 +329,22 @@ def test_a_resumed_turn_continues_with_the_same_state() -> None:
     ],
     ids=["failed-mid-tool", "finished-with-an-answer"],
 )
-def test_between_turns_only_config_history_and_usage_survive(ending: list[Event]) -> None:
-    """A turn's position means nothing once the turn is over, however it ended."""
+def test_between_turns_only_the_session_survives(ending: list[Event]) -> None:
+    """A turn's position means nothing once the turn is over, however it ended.
+
+    What survives belongs to the session: config, history, usage, the summary and
+    the last request's measured size (M8: the next turn's first request resends it).
+    """
     state = fold([*ASKED, *ending])
 
-    assert state == AgentState(config=SESSION, history=state.history, usage=state.usage)
+    assert state == AgentState(
+        config=SESSION,
+        history=state.history,
+        usage=state.usage,
+        summary=state.summary,
+        summarized=state.summarized,
+        last_input_tokens=state.last_input_tokens,
+    )
     assert not state.in_turn
 
 

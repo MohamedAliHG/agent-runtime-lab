@@ -90,6 +90,18 @@ class ContextCompacted:
 
 
 @dataclass(frozen=True)
+class CompactionFailed:
+    """The summary call failed (or wrote nothing): nothing was summarized."""
+
+    through: int
+    error_type: str
+    message: str
+    status_code: int | None = None
+    retryable: bool = False
+    retry_after: float | None = None
+
+
+@dataclass(frozen=True)
 class TurnResumed:
     """A new process took over the open turn: whatever follows, it did"""
 
@@ -121,6 +133,7 @@ Event = (
     | ToolCallApproved
     | CompactionStarted
     | ContextCompacted
+    | CompactionFailed
 )
 
 
