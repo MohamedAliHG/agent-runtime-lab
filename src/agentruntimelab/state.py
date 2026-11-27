@@ -8,6 +8,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from agentruntimelab.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     Event,
     ModelCallFailed,
     ModelCallFinished,
@@ -39,6 +42,9 @@ class AgentState:
     history: tuple[Message, ...] = ()  # committed: what every later model call sees
     pending: tuple[Message, ...] = ()  # the open step's messages, not committed yet
     usage: Usage = Usage()
+    summary: str | None = None  # stands in for history[:summarized] in what the model sees
+    summarized: int = 0
+    last_input_tokens: int = 0  # the last request's measured size; 0 after a compaction
     # The open turn: everything the loop needs to continue it, so that a new
     # process can pick it up after a crash. All reset when the turn ends.
     turn: UserMessage | None = None  # the message that started it
@@ -68,6 +74,7 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 step=step,
                 usage=state.usage + response.usage,
                 turn_usage=state.turn_usage + response.usage,
+                last_input_tokens=response.usage.input_tokens,
             )
             reply = response.message
             if not reply.tool_calls:
@@ -86,11 +93,28 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 is_error=True,
             )
             return _with_result(state, denied)
+        case ContextCompacted(through=through, summary=summary, usage=usage):
+            return replace(
+                state,
+                summary=summary,
+                summarized=through,
+                usage=state.usage + usage,
+                turn_usage=state.turn_usage + usage,
+                last_input_tokens=0,  # the next request will be measured afresh
+            )
         case TurnFinished() | TurnFailed():
-            return AgentState(config=state.config, history=state.history, usage=state.usage)
-    # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved: facts for the
-    # record. Until a model call finishes, it's as if it never happened: it produced
-    # nothing. An approval lets the call start; only its start and result change state.
+            return AgentState(
+                config=state.config,
+                history=state.history,
+                usage=state.usage,
+                summary=state.summary,
+                summarized=state.summarized,
+                last_input_tokens=state.last_input_tokens,
+            )
+    # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved, CompactionStarted,
+    # CompactionFailed: facts for the record. Until a model call finishes, it's as if it
+    # never happened: it produced nothing. An approval lets the call start; only its
+    # start and result change state. A summary changes state only once it exists.
     return state
 
 
@@ -124,6 +148,8 @@ def _check(state: AgentState, event: Event) -> None:
             raise ValueError("TurnStarted while another turn is open")
     elif not state.in_turn:
         raise ValueError(f"{name} outside a turn")
+    elif isinstance(event, CompactionStarted | ContextCompacted | CompactionFailed):
+        _check_compaction(state, event)
     elif isinstance(event, ModelCallStarted | ModelCallFinished | ModelCallFailed):
         if state.calls_left:
             raise ValueError(f"{name} while tool calls are still to run")
@@ -139,3 +165,20 @@ def _check(state: AgentState, event: Event) -> None:
         state.running is None or event.result.call_id != state.running.id
     ):
         raise ValueError(f"ToolCallFinished for {event.result.call_id!r}, which isn't running")
+
+
+def _check_compaction(
+    state: AgentState, event: CompactionStarted | ContextCompacted | CompactionFailed
+) -> None:
+    name, through = type(event).__name__, event.through
+    if state.calls_left:
+        raise ValueError(f"{name} while tool calls are still to run")
+    if state.answer is not None:
+        raise ValueError(f"{name} after the turn's answer")
+    if not state.summarized < through <= len(state.history):
+        raise ValueError(
+            f"{name} through {through}: must be past {state.summarized}, "
+            f"within the {len(state.history)} messages of history"
+        )
+    if through < len(state.history) and isinstance(state.history[through], ToolResultMessage):
+        raise ValueError(f"{name} through {through} would part a tool result from its call")

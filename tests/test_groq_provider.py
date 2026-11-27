@@ -277,6 +277,51 @@ def test_network_failures_say_whether_retrying_can_help(
     assert raised_by(handler).retryable is retryable
 
 
+def groq_error(message: str, code: object = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"message": message, "type": "invalid_request_error"}
+    if code is not None:
+        error["code"] = code
+    return {"error": error}
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [  # all seen in our M7/M8 runs
+        (
+            "tool_use_failed",
+            "Tool call validation failed: attempted to call tool 'x' which was not in "
+            "request.tools",
+        ),
+        ("tool_use_failed", "Failed to parse tool call arguments as JSON"),
+        (
+            "output_parse_failed",
+            "Parsing failed. The model generated output that could not be parsed.",
+        ),
+    ],
+)
+def test_output_the_model_generated_badly_is_retryable(code: str, message: str) -> None:
+    """The model sampled broken output; the same request, sampled again, may work."""
+    error = raised_by(respond_with(groq_error(message, code=code), status=400))
+
+    assert error.retryable
+    assert error.status_code == 400
+
+
+def test_the_error_code_is_shown_in_the_message() -> None:
+    """So a log says which code Groq really sends, documented or not."""
+    error = raised_by(respond_with(groq_error("bad call", code="tool_use_failed"), status=400))
+
+    assert "(tool_use_failed)" in str(error)
+    assert "bad call" in str(error)
+
+
+@pytest.mark.parametrize("code", ["invalid_api_key", "model_not_found", 42, ["x"]])
+def test_a_400_with_any_other_code_stays_not_retryable(code: object) -> None:
+    error = raised_by(respond_with(groq_error("nope", code=code), status=400))
+
+    assert not error.retryable
+
+
 def test_a_malformed_success_body_is_not_retryable() -> None:
     """Groq answered 200 with something we can't parse: a bug, not a hiccup."""
     assert not raised_by(lambda request: httpx.Response(200, text="not json")).retryable

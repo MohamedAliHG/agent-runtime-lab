@@ -7,6 +7,9 @@ from typing import Literal
 
 from agentruntimelab.agent import Agent, TurnResult
 from agentruntimelab.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     Event,
     ModelCallFailed,
     ModelCallFinished,
@@ -38,6 +41,7 @@ class Cost:
     model_calls: int = 0  # attempts, retries included
     failed_calls: int = 0  # attempts that raised
     tool_calls: int = 0
+    compactions: int = 0  # summaries written; their calls are counted above
 
     def __add__(self, other: "Cost") -> "Cost":
         return Cost(
@@ -45,6 +49,7 @@ class Cost:
             model_calls=self.model_calls + other.model_calls,
             failed_calls=self.failed_calls + other.failed_calls,
             tool_calls=self.tool_calls + other.tool_calls,
+            compactions=self.compactions + other.compactions,
         )
 
 
@@ -178,16 +183,20 @@ def called(name: str, **arguments: object) -> Check:
 
 
 def cost_of(events: Iterable[Event]) -> Cost:
-    """Count what these events spent: attempts, failures, tool calls, tokens."""
+    """Count what these events spent: attempts, failures, tool calls, tokens.
+
+    A summary call is a model call: it is paid for and rate-limited the same way."""
     cost = Cost()
     for event in events:
         match event:
-            case ModelCallStarted():
+            case ModelCallStarted() | CompactionStarted():
                 cost += Cost(model_calls=1)
-            case ModelCallFailed():
+            case ModelCallFailed() | CompactionFailed():
                 cost += Cost(failed_calls=1)
             case ModelCallFinished(response=response):
                 cost += Cost(tokens=response.usage)
+            case ContextCompacted(usage=usage):
+                cost += Cost(tokens=usage, compactions=1)
             case ToolCallStarted():
                 cost += Cost(tool_calls=1)
     return cost

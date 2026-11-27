@@ -8,6 +8,7 @@ from agentruntimelab.messages import (
     ToolCall,
     ToolResultMessage,
     TurnStopReason,
+    Usage,
     UserMessage,
 )
 
@@ -73,6 +74,34 @@ class ToolCallApproved:
 
 
 @dataclass(frozen=True)
+class CompactionStarted:
+    """The harness asks for a summary of history[:through]: recorded before the call."""
+
+    through: int
+
+
+@dataclass(frozen=True)
+class ContextCompacted:
+    """A summary of history[:through], written by a model call: it can't be recomputed."""
+
+    through: int
+    summary: str
+    usage: Usage
+
+
+@dataclass(frozen=True)
+class CompactionFailed:
+    """The summary call failed (or wrote nothing): nothing was summarized."""
+
+    through: int
+    error_type: str
+    message: str
+    status_code: int | None = None
+    retryable: bool = False
+    retry_after: float | None = None
+
+
+@dataclass(frozen=True)
 class TurnResumed:
     """A new process took over the open turn: whatever follows, it did"""
 
@@ -102,6 +131,9 @@ Event = (
     | TurnResumed
     | ToolCallDenied
     | ToolCallApproved
+    | CompactionStarted
+    | ContextCompacted
+    | CompactionFailed
 )
 
 

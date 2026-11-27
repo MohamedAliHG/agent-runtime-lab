@@ -21,6 +21,11 @@ from agentruntimelab.tools import ToolSpec
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
+# The model generated output Groq couldn't use: an invalid tool call (bad JSON, a tool
+# not offered...) or text it couldn't parse. Not in Groq's docs, but in the bodies it
+# sends; sampling again may well succeed.
+MODEL_GENERATION_FAILED = frozenset({"tool_use_failed", "output_parse_failed"})
+
 _STOP_REASONS: dict[str, StopReason] = {
     "stop": "end_turn",
     "length": "max_tokens",
@@ -67,10 +72,12 @@ class GroqProvider(ModelProvider):
             raise ModelError(f"Groq request failed: {exc}", retryable=retryable) from exc
         if not response.is_success:
             status = response.status_code
+            code = _error_code(response)
             raise ModelError(
-                f"Groq returned HTTP {status}: {_error_detail(response)}",
+                f"Groq returned HTTP {status}{f' ({code})' if code else ''}: "
+                f"{_error_detail(response)}",
                 status_code=status,
-                retryable=status == 429 or status >= 500,
+                retryable=status == 429 or status >= 500 or code in MODEL_GENERATION_FAILED,
                 retry_after=_retry_after(response),
             )
         return _parse_response(response)
@@ -157,6 +164,15 @@ def _error_detail(response: httpx.Response) -> str:
         return str(response.json()["error"]["message"])
     except (KeyError, ValueError, TypeError):
         return response.text[:200]
+
+
+def _error_code(response: httpx.Response) -> str | None:
+    """Groq's machine-readable error code, if the body has one (it isn't documented)."""
+    try:
+        code = response.json()["error"]["code"]
+    except (KeyError, ValueError, TypeError):
+        return None
+    return code if isinstance(code, str) else None
 
 
 def _retry_after(response: httpx.Response) -> float | None:

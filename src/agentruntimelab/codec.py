@@ -11,6 +11,9 @@ from datetime import datetime
 from typing import Any
 
 from agentruntimelab.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     Event,
     LoggedEvent,
     ModelCallFailed,
@@ -85,6 +88,12 @@ def _decode_event(kind: str, data: dict[str, Any]) -> Event:
             return ToolCallDenied(ToolCall(**data["call"]), data["reason"])
         case "ToolCallApproved":
             return ToolCallApproved(ToolCall(**data["call"]))
+        case "CompactionStarted":
+            return CompactionStarted(**data)
+        case "ContextCompacted":
+            return ContextCompacted(data["through"], data["summary"], Usage(**data["usage"]))
+        case "CompactionFailed":
+            return CompactionFailed(**data)
         case "TurnFinished":
             return TurnFinished(**data)
         case "TurnFailed":
