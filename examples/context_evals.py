@@ -268,6 +268,9 @@ def main() -> None:
                 if run.outcome != "pass":  # the record, folded from the log, even after an error
                     for line in trajectory(fold(run.events).history):
                         print(f"        {line}")
+                if run.outcome == "fail" and run.result is not None:  # the answer, uncut
+                    for line in run.result.text.splitlines():
+                        print(f"        | {line}")
                 if run.error is not None:
                     print(f"      {run.error}")
                 runs.append(run)
