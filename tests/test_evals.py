@@ -24,6 +24,8 @@
   model_calls are attempts (retries included), failed_calls the attempts that
   raised, tokens the sum over finished calls. A task's cost covers ALL its runs:
   errors are excluded from the pass rate, not from what was spent.
+- A summary call (M8) is a model call: counted in model_calls, failed_calls and
+  tokens like any other. compactions counts the summaries written.
 """
 
 from collections.abc import Iterator, Sequence
@@ -46,6 +48,9 @@ from agentruntimelab.evals import (
     wilson,
 )
 from agentruntimelab.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
     Event,
     ModelCallFailed,
     ModelCallFinished,
@@ -420,11 +425,27 @@ def test_cost_of_reads_only_the_events() -> None:
     assert cost_of([]) == Cost()
 
 
-def test_costs_add_up_field_by_field() -> None:
-    a = Cost(Usage(10, 2), model_calls=2, failed_calls=1, tool_calls=1)
-    b = Cost(Usage(5, 1), model_calls=1, failed_calls=0, tool_calls=3)
+def test_a_summary_call_costs_like_any_model_call() -> None:
+    """Compaction saves context, but it isn't free: its calls and tokens count."""
+    events: list[Event] = [
+        ModelCallStarted(1),
+        ModelCallFinished(1, ASK_MUL),
+        CompactionStarted(1),
+        CompactionFailed(1, "ModelError", "busy", 503, retryable=True),
+        CompactionStarted(1),
+        ContextCompacted(1, "2x3 asked.", Usage(40, 8)),
+    ]
 
-    assert a + b == Cost(Usage(15, 3), model_calls=3, failed_calls=1, tool_calls=4)
+    assert cost_of(events) == Cost(
+        Usage(42, 10), model_calls=3, failed_calls=1, tool_calls=0, compactions=1
+    )
+
+
+def test_costs_add_up_field_by_field() -> None:
+    a = Cost(Usage(10, 2), model_calls=2, failed_calls=1, tool_calls=1, compactions=1)
+    b = Cost(Usage(5, 1), model_calls=1, failed_calls=0, tool_calls=3, compactions=2)
+
+    assert a + b == Cost(Usage(15, 3), model_calls=3, failed_calls=1, tool_calls=4, compactions=3)
     assert a + Cost() == a
 
 

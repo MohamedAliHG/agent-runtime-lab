@@ -3,12 +3,22 @@
 Replay freezes the model and re-runs everything else, so it answers questions
 about the harness and the tools ("does my fix change this run?"), never about the
 model ("would it answer differently?"). Tools really execute again.
+
+A summary is the model's answer too (M8): it is replayed at its place in the log,
+and so is a failed summary call. The replaying agent must compact as the original
+did; given a different Compaction, the answers shift, silently.
 """
 
 import pytest
 
 from agentruntimelab.agent import Agent
-from agentruntimelab.events import ModelCallFinished, ToolCallFinished
+from agentruntimelab.context import Compaction
+from agentruntimelab.events import (
+    CompactionFailed,
+    ContextCompacted,
+    ModelCallFinished,
+    ToolCallFinished,
+)
 from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
@@ -137,3 +147,60 @@ def test_log_with_an_interrupted_turn_is_refused() -> None:
 
     with pytest.raises(ValueError):
         replay_model(original.log.events)
+
+
+# --- compaction (M8) -------------------------------------------------------------------
+
+COMPACT = Compaction(threshold=5, keep=1)  # calls() measures 7: due once 2 steps exist
+BUSY = ModelError("busy", status_code=503, retryable=True)
+EMPTY = ModelResponse(AssistantMessage(" "), Usage(9, 1), "end_turn")  # a failure, retried
+SUMMARY = ModelResponse(AssistantMessage("2x3 = 6 so far."), Usage(9, 4), "end_turn")
+
+
+def compacting(model: ScriptedModel, compaction: Compaction | None = COMPACT) -> Agent:
+    return Agent(
+        model,
+        system_prompt="Be terse.",
+        tools=[MULTIPLY],
+        compaction=compaction,
+        sleep=lambda seconds: None,
+    )
+
+
+def record_compacting() -> Agent:
+    script: list[ModelResponse | Exception] = [
+        calls(multiply_call("c1", 2, 3)),
+        calls(multiply_call("c2", 6, 7)),
+        BUSY,
+        EMPTY,
+        SUMMARY,
+        reply("42"),
+    ]
+    original = compacting(ScriptedModel(script))
+    drive(original, ["2x3, then times 7?"])
+    return original
+
+
+def test_replay_reproduces_a_run_that_compacted() -> None:
+    original = record_compacting()
+    kinds = [type(e) for e in original.log.events]
+    assert kinds.count(CompactionFailed) == 2 and kinds.count(ContextCompacted) == 1
+
+    events = original.log.events
+    replayed = compacting(replay_model(events))
+    drive(replayed, recorded_inputs(events))
+
+    assert replayed.log.events == original.log.events
+    assert replayed.history == original.history
+    assert replayed.total_usage == original.total_usage
+
+
+def test_replay_without_the_same_compaction_diverges_silently() -> None:
+    """The limitation, pinned down: the summary is served as the next step's answer."""
+    events = record_compacting().log.events
+
+    replayed = compacting(replay_model(events), compaction=None)
+    drive(replayed, recorded_inputs(events))
+
+    assert replayed.log.events != events
+    assert not any(isinstance(e, ContextCompacted) for e in replayed.log.events)
