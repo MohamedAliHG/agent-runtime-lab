@@ -5,9 +5,11 @@ Usage:
     uv run python examples/context_evals.py --repeats 3              # the growth
     uv run python examples/context_evals.py --lines 400 --stuck      # the hard limit
     uv run python examples/context_evals.py --keep 1 --cap 4000      # with a view
+    uv run python examples/context_evals.py --latency --compact 2000 # summaries
 
-The agent searches eight days of logs for one error. Each run prints the input
-tokens of every model call: watch them grow as the files pile up in the history.
+The agent searches eight days of logs for one error, or (--latency) reports each
+day's highest latency. Each run prints the input tokens of every model call: watch
+them grow as the files pile up in the history, and drop after a summary.
 """
 
 import argparse
@@ -23,9 +25,9 @@ from evals import print_run, print_summary, short
 from workspace import Workspace
 
 from agentruntimelab.agent import Agent, TurnResult
-from agentruntimelab.context import View, cap_results, chain, clear_old_results
-from agentruntimelab.evals import RunResult, Task, run_suite, summarize
-from agentruntimelab.events import Event, ModelCallFinished
+from agentruntimelab.context import Compaction, View, cap_results, chain, clear_old_results
+from agentruntimelab.evals import Check, RunResult, Task, run_suite, summarize
+from agentruntimelab.events import ContextCompacted, Event, ModelCallFinished
 from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage
 from agentruntimelab.model import ModelError, RetryPolicy
 from agentruntimelab.providers.groq import GroqProvider
@@ -42,6 +44,7 @@ INCIDENT = "2026-11-07 14:32 service=api status=500 code=E-4471 latency=30001ms"
 
 DAY_7 = re.compile(r"\bday[-\s]?0?7\b|2026-11-07|\bnov(?:ember)?\.?\s+0?7\b", re.IGNORECASE)
 TIME = re.compile(r"\b14:32\b|\b0?2:32\s*p\.?m\b", re.IGNORECASE)
+LATENCY = re.compile(r"latency=(\d+)ms")
 
 
 def reports(lines: int) -> dict[str, str]:
@@ -63,10 +66,43 @@ def reports(lines: int) -> dict[str, str]:
     return files
 
 
+def plain(text: str) -> str:
+    """gpt-oss's typography made plain: non-breaking hyphens, 30,001 or 30\u202f001."""
+    text = text.replace("\u2011", "-").replace("\u2010", "-")
+    return re.sub(r"(?<=\d)[,\u2009\u202f\u00a0](?=\d)", "", text)
+
+
 def names_the_incident(result: TurnResult) -> bool:
     """The answer names day 7 and the time, however it writes them."""
-    text = result.text.replace("\u2011", "-").replace("\u2010", "-")
+    text = plain(result.text)
     return bool(DAY_7.search(text)) and bool(TIME.search(text))
+
+
+def highest_latencies(files: dict[str, str]) -> dict[int, int]:
+    """Each day's highest latency, read from the files themselves: the answer key."""
+    return {
+        day: max(int(ms) for ms in LATENCY.findall(files[f"reports/day-{day:02d}.log"]))
+        for day in range(1, DAYS + 1)
+    }
+
+
+def names_highest(text: str, day: int, latency: int) -> bool:
+    """One line names the day and its latency: days share values, so a bare number won't do."""
+    day_pattern = re.compile(rf"\bday[-\s]?0?{day}\b|2026-11-0?{day}\b", re.IGNORECASE)
+    latency_pattern = re.compile(rf"(?<!\d){latency}(?!\d)")
+    return any(
+        day_pattern.search(line) and latency_pattern.search(line)
+        for line in plain(text).splitlines()
+    )
+
+
+def reports_highest(day: int, latency: int) -> Check:
+    return lambda result: names_highest(result.text, day, latency)
+
+
+def kept_latencies(summary: str, highest: dict[int, int]) -> list[int]:
+    """The days whose highest latency a summary still names: does a fact survive?"""
+    return [day for day, latency in highest.items() if names_highest(summary, day, latency)]
 
 
 TASK = Task(
@@ -85,6 +121,21 @@ SEARCH_TASK = Task(  # the same question, without saying how: any tool may answe
 )
 
 
+def latency_task(files: dict[str, str]) -> Task:
+    """Every file counts and nothing can be searched for: a summary must keep each fact."""
+    checks = {
+        f"day-{day:02d}": reports_highest(day, latency)
+        for day, latency in highest_latencies(files).items()
+    }
+    return Task(
+        "latency",
+        "What is the highest latency in each report in reports/? "
+        "Read the reports one at a time, starting with day 1. "
+        "Answer with one line per report: the file name and its highest latency.",
+        checks=checks,
+    )
+
+
 def system_prompt(notes: bool) -> str:
     return f"{SYSTEM_PROMPT} {NOTES}" if notes else SYSTEM_PROMPT
 
@@ -92,6 +143,10 @@ def system_prompt(notes: bool) -> str:
 def inputs_per_call(events: Sequence[Event]) -> list[int]:
     """The input tokens of each model call that finished: the context's size, measured."""
     return [e.response.usage.input_tokens for e in events if isinstance(e, ModelCallFinished)]
+
+
+def summaries(events: Sequence[Event]) -> list[str]:
+    return [e.summary for e in events if isinstance(e, ContextCompacted)]
 
 
 def characters(messages: Sequence[Message]) -> int:
@@ -151,10 +206,13 @@ def main() -> None:
     parser.add_argument("--cap", type=int, help="cut any tool result to N characters")
     parser.add_argument("--notes", action="store_true", help="ask the model to note findings")
     parser.add_argument("--search", action="store_true", help="offer search_files; open task")
+    parser.add_argument("--latency", action="store_true", help="each day's highest latency")
+    parser.add_argument("--compact", type=int, help="summarise above N input tokens")
     args = parser.parse_args()
 
     try:
         view = make_view(args.keep, args.cap)
+        compaction = None if args.compact is None else Compaction(args.compact)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -167,8 +225,13 @@ def main() -> None:
     print(f"{DAYS} files of {args.lines} lines, {size:,} characters in all")
     print(f"view: results of {args.keep or 'all'} newest steps, cap {args.cap or 'none'}")
     print(f"notes: {'asked for' if args.notes else 'no'}")
-    print(f"search: {'offered' if args.search else 'no'}\n")
-    task = SEARCH_TASK if args.search else TASK
+    print(f"search: {'offered' if args.search else 'no'}")
+    print(f"compaction: {'no' if compaction is None else f'above {args.compact:,} tokens'}\n")
+    highest = highest_latencies(files)
+    if args.latency:
+        task = latency_task(files)
+    else:
+        task = SEARCH_TASK if args.search else TASK
 
     with TemporaryDirectory(prefix="context-evals-") as base:
 
@@ -184,6 +247,7 @@ def main() -> None:
                 max_steps=15,
                 retry=RetryPolicy(max_attempts=6, max_delay=60.0),  # free tier: 8,000 TPM
                 view=view,
+                compaction=compaction,
             )
 
         if args.stuck:
@@ -195,6 +259,12 @@ def main() -> None:
                 print_run(number, run)
                 sizes = inputs_per_call(run.events)
                 print(f"      in per call: {' → '.join(f'{n:,}' for n in sizes)}")
+                for i, summary in enumerate(summaries(run.events), 1):
+                    line = f"      summary {i}: {len(summary):,} chars"
+                    if args.latency:
+                        kept = kept_latencies(summary, highest)
+                        line += f", highest kept for days {kept}"
+                    print(line)
                 if run.outcome != "pass":  # the record, folded from the log, even after an error
                     for line in trajectory(fold(run.events).history):
                         print(f"        {line}")

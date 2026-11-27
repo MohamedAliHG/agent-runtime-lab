@@ -10,23 +10,39 @@
 - trajectory lists every tool call, with its arguments by name (an empty one shows
   as ''), and what came back: a size, an error, or nothing; and what the model wrote.
 - --notes adds one sentence to the system prompt, after a space.
+- The latency task (M8c): its answer key is read from the files, one check per day.
+  A day's check needs ONE line naming that day and its highest latency, because
+  several days share a value: the bare number would pass for the wrong day.
+- kept_latencies reads a summary the same way: which facts it still carries.
 """
 
 import pytest
 from context_evals import (
     INCIDENT,
     SYSTEM_PROMPT,
+    highest_latencies,
     inputs_per_call,
+    kept_latencies,
+    latency_task,
     make_view,
+    names_highest,
     names_the_incident,
     reports,
+    summaries,
     system_prompt,
     trajectory,
 )
 
 from agentruntimelab.agent import TurnResult
 from agentruntimelab.context import cap_results, clear_old_results
-from agentruntimelab.events import Event, ModelCallFailed, ModelCallFinished, ModelCallStarted
+from agentruntimelab.events import (
+    CompactionStarted,
+    ContextCompacted,
+    Event,
+    ModelCallFailed,
+    ModelCallFinished,
+    ModelCallStarted,
+)
 from agentruntimelab.messages import (
     AssistantMessage,
     Message,
@@ -194,3 +210,91 @@ def test_notes_add_one_sentence_to_the_system_prompt() -> None:
     with_notes = system_prompt(notes=True)
     assert with_notes.startswith(SYSTEM_PROMPT + " ")  # the missing space of M7
     assert "cleared" in with_notes  # the model is told why it should write notes
+
+
+# --- the latency task (M8c) ------------------------------------------------------------
+
+
+def latencies_in(text: str) -> list[int]:
+    return [int(row.rsplit("latency=", 1)[1].removesuffix("ms")) for row in text.splitlines()]
+
+
+def test_the_answer_key_is_each_files_highest_latency() -> None:
+    files = reports(30)
+
+    highest = highest_latencies(files)
+
+    assert list(highest) == list(range(1, 9))
+    for day, latency in highest.items():
+        assert latency == max(latencies_in(files[f"reports/day-{day:02d}.log"]))
+    assert highest[7] == 30001  # the incident is day 7's highest
+    assert len(set(highest.values())) < 8  # days share values: why a check needs the day
+
+
+def test_the_task_has_one_check_per_day_and_passes_the_right_answer() -> None:
+    files = reports(30)
+    highest = highest_latencies(files)
+    right = "\n".join(f"reports/day-{d:02d}.log: {ms} ms" for d, ms in highest.items())
+
+    task = latency_task(files)
+
+    assert list(task.checks) == [f"day-{d:02d}" for d in range(1, 9)]
+    assert all(check(answer(right)) for check in task.checks.values())
+    assert not any(check(answer("I could not read the reports.")) for check in task.checks.values())
+
+
+@pytest.mark.parametrize(
+    ("text", "day", "latency"),
+    [
+        ("reports/day-01.log: 393 ms", 1, 393),
+        ("| day-01.log | 393ms |", 1, 393),  # a table row, no space before ms
+        ("Day 1 – 393 ms", 1, 393),
+        ("day‑07.log → 30,001 ms", 7, 30001),  # gpt-oss's hyphen, a comma
+        ("day-07: 30\u202f001 ms", 7, 30001),  # gpt-oss's narrow no-break space
+        ("2026-11-03 had 381 ms at most", 3, 381),
+        ("- day-02.log: 393 ms\n- day-03.log: 381 ms", 3, 381),
+    ],
+)
+def test_a_day_passes_when_one_line_names_it_and_its_latency(
+    text: str, day: int, latency: int
+) -> None:
+    assert names_highest(text, day, latency) is True
+
+
+@pytest.mark.parametrize(
+    ("text", "day", "latency"),
+    [
+        ("day-02.log: 393 ms", 1, 393),  # the right value, on another day's line
+        ("day-01.log: 392 ms", 1, 393),
+        ("day-01.log: 1393 ms", 1, 393),  # inside a larger number
+        ("day-01.log: 3930 ms", 1, 393),
+        ("day-01.log\n393 ms", 1, 393),  # on different lines
+        ("day-11.log: 393 ms", 1, 393),
+        ("393 ms", 1, 393),  # no day at all
+        ("today 1: 393 ms", 1, 393),
+        ("day-01, day-02: 393,381 ms", 1, 393),  # ambiguous: read as 393381
+    ],
+)
+def test_a_day_fails_without_its_value_on_its_own_line(text: str, day: int, latency: int) -> None:
+    assert names_highest(text, day, latency) is False
+
+
+def test_kept_latencies_lists_the_days_a_summary_still_carries() -> None:
+    highest = {1: 393, 2: 393, 3: 381}
+    summary = "Read day-01 (max 393 ms) and day-03 (max 381 ms).\nday-02: max 390 ms."
+
+    assert kept_latencies(summary, highest) == [1, 3]  # day-02's value was lost
+    assert kept_latencies("day-03: 381 ms\nday-01: 393 ms", highest) == [1, 3]  # by day
+    assert kept_latencies("", highest) == []
+
+
+def test_summaries_are_read_from_the_log_in_order() -> None:
+    events: list[Event] = [
+        CompactionStarted(3),
+        ContextCompacted(3, "first", Usage(10, 1)),
+        CompactionStarted(7),
+        ContextCompacted(7, "second", Usage(10, 1)),
+    ]
+
+    assert summaries(events) == ["first", "second"]
+    assert summaries([]) == []
