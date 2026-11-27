@@ -285,15 +285,23 @@ def groq_error(message: str, code: object = None) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "message",
-    [  # both seen in our M7/M8 runs
-        "Tool call validation failed: attempted to call tool 'x' which was not in request.tools",
-        "Failed to parse tool call arguments as JSON",
+    ("code", "message"),
+    [  # all seen in our M7/M8 runs
+        (
+            "tool_use_failed",
+            "Tool call validation failed: attempted to call tool 'x' which was not in "
+            "request.tools",
+        ),
+        ("tool_use_failed", "Failed to parse tool call arguments as JSON"),
+        (
+            "output_parse_failed",
+            "Parsing failed. The model generated output that could not be parsed.",
+        ),
     ],
 )
-def test_an_invalid_tool_call_by_the_model_is_retryable(message: str) -> None:
-    """The model sampled a broken call; the same request, sampled again, may work."""
-    error = raised_by(respond_with(groq_error(message, code="tool_use_failed"), status=400))
+def test_output_the_model_generated_badly_is_retryable(code: str, message: str) -> None:
+    """The model sampled broken output; the same request, sampled again, may work."""
+    error = raised_by(respond_with(groq_error(message, code=code), status=400))
 
     assert error.retryable
     assert error.status_code == 400

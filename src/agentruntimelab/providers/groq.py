@@ -21,9 +21,10 @@ from agentruntimelab.tools import ToolSpec
 
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
-# The model generated an invalid tool call (bad JSON, a tool not offered...). Not in
-# Groq's docs, but in the bodies it sends; sampling again may well succeed.
-MODEL_GENERATION_FAILED = "tool_use_failed"
+# The model generated output Groq couldn't use: an invalid tool call (bad JSON, a tool
+# not offered...) or text it couldn't parse. Not in Groq's docs, but in the bodies it
+# sends; sampling again may well succeed.
+MODEL_GENERATION_FAILED = frozenset({"tool_use_failed", "output_parse_failed"})
 
 _STOP_REASONS: dict[str, StopReason] = {
     "stop": "end_turn",
@@ -76,7 +77,7 @@ class GroqProvider(ModelProvider):
                 f"Groq returned HTTP {status}{f' ({code})' if code else ''}: "
                 f"{_error_detail(response)}",
                 status_code=status,
-                retryable=status == 429 or status >= 500 or code == MODEL_GENERATION_FAILED,
+                retryable=status == 429 or status >= 500 or code in MODEL_GENERATION_FAILED,
                 retry_after=_retry_after(response),
             )
         return _parse_response(response)
