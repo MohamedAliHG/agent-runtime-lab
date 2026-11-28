@@ -7,6 +7,7 @@ a pure function of the messages, so it is recomputed, never recorded.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import AssistantMessage, Message, ToolResultMessage, UserMessage
 from agentruntimelab.state import AgentState
 
@@ -18,6 +19,8 @@ SUMMARY_PROMPT = (
     "found (file names, numbers, times), what has been ruled out, and what is left to do. "
     "Keep every fact from an earlier summary. Write only the summary."
 )
+
+MEMORY_INTRO = "[Facts saved in earlier sessions]"
 
 
 @dataclass(frozen=True)
@@ -74,13 +77,20 @@ def transcript(messages: Sequence[Message]) -> str:
 
 
 def compacted(state: AgentState) -> list[Message]:
-    """The record as the model is shown it: a summary in place of what it covers."""
+    """The record as the model is shown it: memories first, a summary for what it covers."""
+    shown: list[Message] = [memory_message(state.memories)] if state.memories else []
     if state.summary is None:
-        return [*state.history, *state.pending]
-    shown: list[Message] = [UserMessage(f"{SUMMARY_INTRO}\n{state.summary}")]
+        return [*shown, *state.history, *state.pending]
+    shown.append(UserMessage(f"{SUMMARY_INTRO}\n{state.summary}"))
     if state.turn is not None and state.turn_start < state.summarized:
         shown.append(state.turn)  # the instruction being carried out, word for word
     return [*shown, *state.history[state.summarized :], *state.pending]
+
+
+def memory_message(memories: Sequence[Memory]) -> UserMessage:
+    """Memories as the model is shown them, with their ids (forget needs them)."""
+    lines = [f"{memory.id}: {memory.text}" for memory in memories]
+    return UserMessage("\n".join([MEMORY_INTRO, *lines]))
 
 
 def everything(messages: Sequence[Message]) -> list[Message]:

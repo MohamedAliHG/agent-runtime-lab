@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     ModelResponse,
     ToolCall,
@@ -20,6 +21,13 @@ class SessionStarted:
     system_prompt: str | None
     tool_names: tuple[str, ...]
     max_steps: int
+
+
+@dataclass(frozen=True)
+class MemoryLoaded:
+    """What earlier sessions saved, as this session is shown it: a snapshot at its start."""
+
+    memories: tuple[Memory, ...]
 
 
 @dataclass(frozen=True)
@@ -134,6 +142,7 @@ Event = (
     | CompactionStarted
     | ContextCompacted
     | CompactionFailed
+    | MemoryLoaded
 )
 
 

@@ -12,6 +12,7 @@ from agentruntimelab.events import (
     CompactionStarted,
     ContextCompacted,
     Event,
+    MemoryLoaded,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
@@ -24,6 +25,7 @@ from agentruntimelab.events import (
     TurnFinished,
     TurnStarted,
 )
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     Message,
     ModelResponse,
@@ -45,6 +47,7 @@ class AgentState:
     summary: str | None = None  # stands in for history[:summarized] in what the model sees
     summarized: int = 0
     last_input_tokens: int = 0  # the last request's measured size; 0 after a compaction
+    memories: tuple[Memory, ...] = ()  # loaded at the start, shown first in every request
     # The open turn: everything the loop needs to continue it, so that a new
     # process can pick it up after a crash. All reset when the turn ends.
     turn: UserMessage | None = None  # the message that started it
@@ -66,6 +69,8 @@ def apply(state: AgentState, event: Event) -> AgentState:
     match event:
         case SessionStarted():
             return replace(state, config=event)
+        case MemoryLoaded(memories=memories):
+            return replace(state, memories=memories)
         case TurnStarted(message=message):
             return replace(state, turn=message, turn_start=len(state.history), pending=(message,))
         case ModelCallFinished(step=step, response=response):
@@ -110,6 +115,7 @@ def apply(state: AgentState, event: Event) -> AgentState:
                 summary=state.summary,
                 summarized=state.summarized,
                 last_input_tokens=state.last_input_tokens,
+                memories=state.memories,
             )
     # TurnResumed, ModelCallStarted, ModelCallFailed, ToolCallApproved, CompactionStarted,
     # CompactionFailed: facts for the record. Until a model call finishes, it's as if it
@@ -143,6 +149,13 @@ def _check(state: AgentState, event: Event) -> None:
             raise ValueError(f"a log must start with SessionStarted, not {name}")
     elif isinstance(event, SessionStarted):
         raise ValueError("SessionStarted can only be the first event")
+    elif isinstance(event, MemoryLoaded):
+        if state.in_turn:
+            raise ValueError("MemoryLoaded inside a turn")
+        if state.memories:
+            raise ValueError("MemoryLoaded a second time")
+        if not event.memories:
+            raise ValueError("MemoryLoaded with no memories")
     elif isinstance(event, TurnStarted):
         if state.in_turn:
             raise ValueError("TurnStarted while another turn is open")

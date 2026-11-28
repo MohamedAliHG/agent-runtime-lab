@@ -20,6 +20,7 @@ from agentruntimelab.events import (
     ContextCompacted,
     Event,
     LoggedEvent,
+    MemoryLoaded,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
@@ -33,6 +34,7 @@ from agentruntimelab.events import (
     TurnResumed,
     TurnStarted,
 )
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
@@ -48,6 +50,7 @@ CALL = ToolCall(id="c1", name="multiply", arguments={"a": 2, "b": 3.5, "nested":
 EVERY_KIND: list[Event] = [
     SessionStarted(system_prompt="Be brief.", tool_names=("multiply", "read"), max_steps=10),
     SessionStarted(system_prompt=None, tool_names=(), max_steps=1),
+    MemoryLoaded((Memory("m1", "The alias is oncall-blue."), Memory("m3", "Été"))),
     TurnStarted(UserMessage("What's 2 × 3.5?\nThanks")),
     TurnResumed(),
     ModelCallStarted(step=1),

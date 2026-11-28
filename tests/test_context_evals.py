@@ -93,6 +93,8 @@ def test_every_file_has_the_lines_asked_for() -> None:
         "It was on 2026-11-07 at 2:32 PM",
         "November 7 at 14:32 UTC",
         "Nov. 7, 2:32 p.m.",
+        "2026\u201111\u201107\u202f14:32",  # date and time apart by a narrow no-break space
+        "2026-11-07\u00a014:32",
     ],
 )
 def test_the_check_accepts_the_fact_however_it_is_written(text: str) -> None:
