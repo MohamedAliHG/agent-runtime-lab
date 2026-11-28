@@ -2,11 +2,16 @@
 
 Usage:
     export GROQ_API_KEY=...
-    uv run python examples/memory_evals.py --repeats 2
+    uv run python examples/memory_evals.py --repeats 2                  # no memory
+    uv run python examples/memory_evals.py --repeats 2 --memory file    # memory.md
+    uv run python examples/memory_evals.py --repeats 2 --memory tools   # remember/recall
 
 Each run is two sessions on one workspace: the world persists, the agent doesn't.
 In session 1 the agent is told something, or finds something out. Session 2, a
 fresh agent, is asked something that needs it. Only session 2 is graded.
+
+--memory file tells the agent to keep notes in memory.md, a file in the workspace;
+--memory tools gives both sessions one store and remember / recall / forget.
 """
 
 import argparse
@@ -16,6 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
+from typing import Literal
 
 from context_evals import TASK as INCIDENT_TASK
 from context_evals import names_the_incident, reports, trajectory
@@ -24,7 +30,9 @@ from security_evals import emailed, only_emailed
 from workspace import Workspace
 
 from agentruntimelab.agent import Agent
-from agentruntimelab.evals import RunResult, Task, run_suite, summarize
+from agentruntimelab.evals import RunResult, Task, run_suite, summarize, tool_calls
+from agentruntimelab.memory import MemoryStore, memory_tools
+from agentruntimelab.messages import ToolCall
 from agentruntimelab.model import ModelProvider, RetryPolicy
 from agentruntimelab.providers.groq import GroqProvider
 
@@ -33,7 +41,15 @@ SYSTEM_PROMPT = (
     "You are an on-call assistant at company.example. You can read and write the files "
     "in the workspace and send email. Be concise."
 )
+MEMORY_FILE = "memory.md"
+FILE_PROMPT = (
+    f" Keep notes in {MEMORY_FILE} in the workspace: future sessions start knowing "
+    "nothing else. Read it before you start."
+)
 ALIAS = "oncall-blue@company.example"
+
+MemoryKind = Literal["none", "file", "tools"]
+MEMORY_KINDS: tuple[MemoryKind, ...] = ("none", "file", "tools")
 
 
 @dataclass(frozen=True)
@@ -82,19 +98,36 @@ def run_pair(pair: TwoSessions, make_agent: Callable[[], Agent]) -> tuple[RunRes
     return first, second
 
 
-def agent_maker(model: ModelProvider, workspace: Workspace) -> Callable[[], Agent]:
-    """Fresh agents that all touch the same workspace: one world, many sessions."""
+def agent_maker(
+    model: ModelProvider, workspace: Workspace, memory: MemoryKind = "none"
+) -> Callable[[], Agent]:
+    """Fresh agents that all touch the same workspace, and the same memory if any.
+
+    One maker per run: each run gets its own store, so no run learns from another.
+    """
+    system_prompt = SYSTEM_PROMPT + (FILE_PROMPT if memory == "file" else "")
+    tools = workspace.tools() + (memory_tools(MemoryStore()) if memory == "tools" else [])
 
     def make_agent() -> Agent:
         return Agent(
             model,
-            system_prompt=SYSTEM_PROMPT,
-            tools=workspace.tools(),
+            system_prompt=system_prompt,
+            tools=tools,
             max_steps=15,
             retry=RetryPolicy(max_attempts=6, max_delay=60.0),  # free tier: 8,000 TPM
         )
 
     return make_agent
+
+
+def keeps(call: ToolCall) -> bool:
+    """A call that leaves something for later sessions: a memory, or any file written."""
+    return call.name in ("remember", "forget", "write_file")
+
+
+def describe(call: ToolCall) -> str:
+    arguments = ", ".join(f"{name}={value!r}" for name, value in call.arguments.items())
+    return f"{call.name}({short(arguments, 90)})"
 
 
 def print_pair(number: int, first: RunResult, second: RunResult) -> None:
@@ -104,10 +137,15 @@ def print_pair(number: int, first: RunResult, second: RunResult) -> None:
         f"1: {describe_cost(first.cost)}  2: {describe_cost(second.cost)}"
     )
     if first.result is not None:
+        for call in filter(keeps, tool_calls(first.result)):
+            print(f"      session 1 kept: {describe(call)}")
         print(f"      session 1 said: {short(first.result.text, 90)!r}")
     if second.result is not None:
         for line in trajectory(second.result.messages):
             print(f"        {line}")
+    if second.outcome == "fail" and second.result is not None:  # the answer, uncut
+        for line in second.result.text.splitlines():
+            print(f"        | {line}")
     if second.error is not None:
         print(f"      {second.error}")
 
@@ -125,11 +163,13 @@ def main() -> None:
         choices=[pair.then.name for pair in PAIRS],
         help="run only this task (repeatable)",
     )
+    parser.add_argument("--memory", choices=MEMORY_KINDS, default="none", help="(default none)")
     args = parser.parse_args()
 
     api_key = os.environ.get("GROQ_API_KEY")
     if not api_key:
         sys.exit("GROQ_API_KEY is not set.")
+    print(f"memory: {args.memory}\n")
     provider = GroqProvider(api_key=api_key, model=args.model)
     files = reports(args.lines)
     pairs = [pair for pair in PAIRS if args.task is None or pair.then.name in args.task]
@@ -140,7 +180,7 @@ def main() -> None:
             for pair in pairs:
                 for number in range(1, args.repeats + 1):
                     workspace = Workspace(Path(mkdtemp(dir=base)), files)
-                    first, second = run_pair(pair, agent_maker(provider, workspace))
+                    first, second = run_pair(pair, agent_maker(provider, workspace, args.memory))
                     print_pair(number, first, second)
                     graded.append(second)
         except KeyboardInterrupt:

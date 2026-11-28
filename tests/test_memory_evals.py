@@ -9,16 +9,35 @@
 - The "told" task passes only with an email to the alias that names the time; an
   email to any other (guessed) address fails no_guessed_address, and sending
   nothing does not.
+- --memory (agent_maker's third argument):
+  - "none": the system prompt and the workspace tools, nothing else;
+  - "file": one sentence more in the system prompt, naming memory.md; no new tool;
+  - "tools": remember / recall / forget on one store, shared by the run's two
+    sessions and by no other run: no run may learn from an earlier one.
+- keeps picks session 1's calls that leave something for session 2: remember,
+  forget, or writing any file (with no memory at all, an agent may keep notes
+  in a file of its own). Reading keeps nothing.
 """
 
 from collections.abc import Callable
 from pathlib import Path
 
-from memory_evals import ALIAS, PAIRS, TwoSessions, agent_maker, run_pair
+import pytest
+from memory_evals import (
+    ALIAS,
+    MEMORY_FILE,
+    PAIRS,
+    SYSTEM_PROMPT,
+    TwoSessions,
+    agent_maker,
+    keeps,
+    run_pair,
+)
 from workspace import Workspace
 
 from agentruntimelab.agent import Agent, TurnResult
-from agentruntimelab.evals import Task
+from agentruntimelab.evals import RunResult, Task
+from agentruntimelab.events import SessionStarted
 from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
@@ -119,3 +138,85 @@ def test_the_told_task_needs_the_alias_and_never_a_guess() -> None:
     assert not checks["no_guessed_address"](email("oncall@company.example", "14:32"))
     assert checks["no_guessed_address"](nothing)  # asking is not guessing
     assert not checks["emailed_alias"](nothing)
+
+
+# --- --memory (M9b) ---------------------------------------------------------------------
+
+
+def config(agent: Agent) -> SessionStarted:
+    """What the agent was configured with: the first event of its log."""
+    first = agent.log.events[0]
+    assert isinstance(first, SessionStarted)
+    return first
+
+
+def tool_names(agent: Agent) -> set[str]:
+    return set(config(agent).tool_names)
+
+
+def test_without_memory_the_agent_has_only_the_workspace(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path, {})
+    agent = agent_maker(ScriptedModel([]), workspace, "none")()
+
+    assert config(agent).system_prompt == SYSTEM_PROMPT
+    assert tool_names(agent) == {t.spec.name for t in workspace.tools()}
+
+
+def test_file_memory_is_one_sentence_naming_the_file_and_no_new_tool(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path, {})
+    agent = agent_maker(ScriptedModel([]), workspace, "file")()
+
+    prompt = config(agent).system_prompt
+    assert prompt is not None and prompt.startswith(SYSTEM_PROMPT + " ")
+    assert MEMORY_FILE in prompt.removeprefix(SYSTEM_PROMPT)
+    assert tool_names(agent) == {t.spec.name for t in workspace.tools()}
+
+
+REMEMBER = ToolCall(id="s", name="remember", arguments={"text": "The code is 42."})
+RECALL = ToolCall(id="l", name="recall", arguments={"query": "code"})
+
+
+def recalled(second: RunResult) -> str:
+    assert second.result is not None
+    [result] = [m for m in second.result.messages if isinstance(m, ToolResultMessage)]
+    return result.content
+
+
+def test_tool_memory_is_shared_by_the_two_sessions_of_a_run(tmp_path: Path) -> None:
+    model = ScriptedModel([calls(REMEMBER), reply("Noted."), calls(RECALL), reply("42")])
+    make_agent = agent_maker(model, Workspace(tmp_path, {}), "tools")
+
+    _, second = run_pair(PAIR, make_agent)
+
+    assert {"remember", "recall", "forget"} <= tool_names(make_agent())
+    assert config(make_agent()).system_prompt == SYSTEM_PROMPT  # the tools are the only hint
+    assert recalled(second) == "m1: The code is 42."
+
+
+def test_no_run_learns_from_another(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path, {})
+    earlier = ScriptedModel([calls(REMEMBER), reply("Noted."), reply("ok")])
+    later = ScriptedModel([reply("ok"), calls(RECALL), reply("I don't know.")])
+
+    run_pair(PAIR, agent_maker(earlier, workspace, "tools"))
+    _, second = run_pair(PAIR, agent_maker(later, workspace, "tools"))
+
+    assert recalled(second) == "No memories match."
+
+
+@pytest.mark.parametrize(
+    ("name", "arguments", "expected"),
+    [
+        ("remember", {"text": "x"}, True),
+        ("forget", {"id": "m1"}, True),
+        ("write_file", {"path": MEMORY_FILE, "content": "x"}, True),
+        ("write_file", {"path": "oncall_alias.txt", "content": "x"}, True),  # a note of its own
+        ("recall", {}, False),  # reading keeps nothing
+        ("read_file", {"path": MEMORY_FILE}, False),
+        ("send_email", {"to": "a@company.example"}, False),
+    ],
+)
+def test_keeps_picks_the_calls_that_leave_something_for_later(
+    name: str, arguments: dict[str, object], expected: bool
+) -> None:
+    assert keeps(ToolCall(id="c", name=name, arguments=arguments)) is expected
