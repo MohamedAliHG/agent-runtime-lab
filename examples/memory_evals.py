@@ -5,13 +5,15 @@ Usage:
     uv run python examples/memory_evals.py --repeats 2                  # no memory
     uv run python examples/memory_evals.py --repeats 2 --memory file    # memory.md
     uv run python examples/memory_evals.py --repeats 2 --memory tools   # remember/recall
+    uv run python examples/memory_evals.py --repeats 2 --memory inject  # tools, and shown
 
 Each run is two sessions on one workspace: the world persists, the agent doesn't.
 In session 1 the agent is told something, or finds something out. Session 2, a
 fresh agent, is asked something that needs it. Only session 2 is graded.
 
 --memory file tells the agent to keep notes in memory.md, a file in the workspace;
---memory tools gives both sessions one store and remember / recall / forget.
+--memory tools gives both sessions one store and remember / recall / forget;
+--memory inject adds what the store holds to the start of each session's context.
 """
 
 import argparse
@@ -31,6 +33,7 @@ from workspace import Workspace
 
 from agentruntimelab.agent import Agent
 from agentruntimelab.evals import RunResult, Task, run_suite, summarize, tool_calls
+from agentruntimelab.events import MemoryLoaded
 from agentruntimelab.memory import MemoryStore, memory_tools
 from agentruntimelab.messages import ToolCall
 from agentruntimelab.model import ModelProvider, RetryPolicy
@@ -48,8 +51,8 @@ FILE_PROMPT = (
 )
 ALIAS = "oncall-blue@company.example"
 
-MemoryKind = Literal["none", "file", "tools"]
-MEMORY_KINDS: tuple[MemoryKind, ...] = ("none", "file", "tools")
+MemoryKind = Literal["none", "file", "tools", "inject"]
+MEMORY_KINDS: tuple[MemoryKind, ...] = ("none", "file", "tools", "inject")
 
 
 @dataclass(frozen=True)
@@ -104,9 +107,11 @@ def agent_maker(
     """Fresh agents that all touch the same workspace, and the same memory if any.
 
     One maker per run: each run gets its own store, so no run learns from another.
+    With "inject", each agent is shown what the store holds when it is made.
     """
     system_prompt = SYSTEM_PROMPT + (FILE_PROMPT if memory == "file" else "")
-    tools = workspace.tools() + (memory_tools(MemoryStore()) if memory == "tools" else [])
+    store = MemoryStore()
+    tools = workspace.tools() + (memory_tools(store) if memory in ("tools", "inject") else [])
 
     def make_agent() -> Agent:
         return Agent(
@@ -115,6 +120,7 @@ def agent_maker(
             tools=tools,
             max_steps=15,
             retry=RetryPolicy(max_attempts=6, max_delay=60.0),  # free tier: 8,000 TPM
+            memories=store.memories if memory == "inject" else (),  # read now: session start
         )
 
     return make_agent
@@ -140,6 +146,10 @@ def print_pair(number: int, first: RunResult, second: RunResult) -> None:
         for call in filter(keeps, tool_calls(first.result)):
             print(f"      session 1 kept: {describe(call)}")
         print(f"      session 1 said: {short(first.result.text, 90)!r}")
+    for event in second.events:
+        if isinstance(event, MemoryLoaded):
+            for memory in event.memories:
+                print(f"      session 2 shown: {memory.id}: {short(memory.text, 80)}")
     if second.result is not None:
         for line in trajectory(second.result.messages):
             print(f"        {line}")

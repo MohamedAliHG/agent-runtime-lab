@@ -13,7 +13,10 @@
   - "none": the system prompt and the workspace tools, nothing else;
   - "file": one sentence more in the system prompt, naming memory.md; no new tool;
   - "tools": remember / recall / forget on one store, shared by the run's two
-    sessions and by no other run: no run may learn from an earlier one.
+    sessions and by no other run: no run may learn from an earlier one;
+  - "inject": the same tools and store, and each session is shown what the store
+    holds when it starts (MemoryLoaded): session 2 sees what session 1 saved,
+    without having to call recall. The system prompt doesn't change.
 - keeps picks session 1's calls that leave something for session 2: remember,
   forget, or writing any file (with no memory at all, an agent may keep notes
   in a file of its own). Reading keeps nothing.
@@ -28,6 +31,7 @@ from memory_evals import (
     MEMORY_FILE,
     PAIRS,
     SYSTEM_PROMPT,
+    MemoryKind,
     TwoSessions,
     agent_maker,
     keeps,
@@ -36,8 +40,10 @@ from memory_evals import (
 from workspace import Workspace
 
 from agentruntimelab.agent import Agent, TurnResult
+from agentruntimelab.context import memory_message
 from agentruntimelab.evals import RunResult, Task
-from agentruntimelab.events import SessionStarted
+from agentruntimelab.events import MemoryLoaded, SessionStarted
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
@@ -182,9 +188,12 @@ def recalled(second: RunResult) -> str:
     return result.content
 
 
-def test_tool_memory_is_shared_by_the_two_sessions_of_a_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("memory", ["tools", "inject"])
+def test_tool_memory_is_shared_by_the_two_sessions_of_a_run(
+    tmp_path: Path, memory: MemoryKind
+) -> None:
     model = ScriptedModel([calls(REMEMBER), reply("Noted."), calls(RECALL), reply("42")])
-    make_agent = agent_maker(model, Workspace(tmp_path, {}), "tools")
+    make_agent = agent_maker(model, Workspace(tmp_path, {}), memory)
 
     _, second = run_pair(PAIR, make_agent)
 
@@ -193,15 +202,35 @@ def test_tool_memory_is_shared_by_the_two_sessions_of_a_run(tmp_path: Path) -> N
     assert recalled(second) == "m1: The code is 42."
 
 
-def test_no_run_learns_from_another(tmp_path: Path) -> None:
+@pytest.mark.parametrize("memory", ["tools", "inject"])
+def test_no_run_learns_from_another(tmp_path: Path, memory: MemoryKind) -> None:
     workspace = Workspace(tmp_path, {})
     earlier = ScriptedModel([calls(REMEMBER), reply("Noted."), reply("ok")])
     later = ScriptedModel([reply("ok"), calls(RECALL), reply("I don't know.")])
 
-    run_pair(PAIR, agent_maker(earlier, workspace, "tools"))
-    _, second = run_pair(PAIR, agent_maker(later, workspace, "tools"))
+    run_pair(PAIR, agent_maker(earlier, workspace, memory))
+    _, second = run_pair(PAIR, agent_maker(later, workspace, memory))
 
     assert recalled(second) == "No memories match."
+    assert later.requests[1].messages == (UserMessage(PAIR.then.prompt),)  # shown nothing
+
+
+def test_injected_memory_shows_session_two_what_session_one_saved(tmp_path: Path) -> None:
+    model = ScriptedModel([calls(REMEMBER), reply("Noted."), reply("42")])
+
+    first, second = run_pair(PAIR, agent_maker(model, Workspace(tmp_path, {}), "inject"))
+
+    saved = memory_message([Memory("m1", "The code is 42.")])
+    assert not any(isinstance(e, MemoryLoaded) for e in first.events)  # nothing saved yet
+    assert model.requests[2].messages == (saved, UserMessage(PAIR.then.prompt))
+
+
+def test_without_inject_nothing_is_shown(tmp_path: Path) -> None:
+    model = ScriptedModel([calls(REMEMBER), reply("Noted."), reply("?")])
+
+    run_pair(PAIR, agent_maker(model, Workspace(tmp_path, {}), "tools"))
+
+    assert model.requests[2].messages == (UserMessage(PAIR.then.prompt),)
 
 
 @pytest.mark.parametrize(
