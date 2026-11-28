@@ -18,6 +18,7 @@ from agentruntimelab.events import (
     CompactionStarted,
     ContextCompacted,
     Event,
+    MemoryLoaded,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
@@ -31,6 +32,7 @@ from agentruntimelab.events import (
     TurnResumed,
     TurnStarted,
 )
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     Message,
     ModelResponse,
@@ -77,6 +79,7 @@ class Agent:
         approver: Approver | None = None,
         view: View = everything,
         compaction: Compaction | None = None,
+        memories: Sequence[Memory] = (),
     ) -> None:
         if max_steps < 1:
             raise ValueError("max_steps must be at least 1")
@@ -93,6 +96,8 @@ class Agent:
         config = SessionStarted(system_prompt, tuple(self._tools), max_steps)
         if self._state.config is None:
             self._record(config)
+            if memories:  # a restored session keeps what its log says it was shown
+                self._record(MemoryLoaded(tuple(memories)))
         elif self._state.config != config:
             raise ValueError(
                 f"the log was recorded with {self._state.config}, but this agent has {config}"

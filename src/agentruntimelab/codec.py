@@ -16,6 +16,7 @@ from agentruntimelab.events import (
     ContextCompacted,
     Event,
     LoggedEvent,
+    MemoryLoaded,
     ModelCallFailed,
     ModelCallFinished,
     ModelCallStarted,
@@ -29,6 +30,7 @@ from agentruntimelab.events import (
     TurnResumed,
     TurnStarted,
 )
+from agentruntimelab.memory import Memory
 from agentruntimelab.messages import (
     AssistantMessage,
     ModelResponse,
@@ -74,6 +76,8 @@ def _decode_event(kind: str, data: dict[str, Any]) -> Event:
             return SessionStarted(**(data | {"tool_names": tuple(data["tool_names"])}))
         case "TurnStarted":
             return TurnStarted(UserMessage(**data["message"]))
+        case "MemoryLoaded":
+            return MemoryLoaded(tuple(Memory(**memory) for memory in data["memories"]))
         case "ModelCallStarted":
             return ModelCallStarted(**data)
         case "ModelCallFinished":
