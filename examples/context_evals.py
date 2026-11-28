@@ -69,7 +69,7 @@ def reports(lines: int) -> dict[str, str]:
 def plain(text: str) -> str:
     """gpt-oss's typography made plain: non-breaking hyphens, 30,001 or 30\u202f001."""
     text = text.replace("\u2011", "-").replace("\u2010", "-")
-    return re.sub(r"(?<=\d)[,\u2009\u202f\u00a0](?=\d)", "", text)
+    return re.sub(r"(?<=\d)[,\u2009\u202f\u00a0](?=\d{3}(?!\d))", "", text)  # 30,001 only
 
 
 def names_the_incident(result: TurnResult) -> bool:
